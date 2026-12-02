@@ -1,6 +1,9 @@
 /* ============================================================================
- * user/custom.css — Antigravity 一键上下文压缩按钮扩展样式
- * 配合 chuanban-antigravity-theme-patch 的 user/custom.js 使用
+ * user/custom.css — 用户与执行端 Agent 专属样式改装层
+ * 说明：
+ * 1. 本文件在 core/theme.css 之后自动追加注入，升级 core/ 内核时永不覆盖本文件。
+ * 2. 修改本文件保存后，常驻守护进程会在 2.5 秒内自动检测并热重载生效，无需重启服务。
+ * 3. 若排障时怀疑自定义样式冲突，可运行 `node install.mjs verify --safe-mode` 临时隔离。
  * ============================================================================ */
 
 /* 输入框底栏右侧「压缩」按钮 (.ag-compact-ctx-btn) */
@@ -46,6 +49,25 @@ body:not(.dark):not(.theme-dark) .ag-compact-ctx-btn:hover {
   transform: translateY(0.5px);
 }
 
+.ag-compact-ctx-btn[data-compacted="1"] {
+  gap: 5px;
+  color: #16a34a !important;
+  opacity: 0.95 !important;
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark) .ag-compact-ctx-btn[data-compacted="1"] {
+  color: #4ade80 !important;
+}
+
+.ag-compact-ctx-btn[data-compacted="1"]::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background-color: currentColor;
+  flex-shrink: 0;
+}
+
 /* 鼠标悬停小浮框 (#ag-compact-ctx-tooltip) */
 #ag-compact-ctx-tooltip {
   position: fixed;
@@ -77,9 +99,52 @@ body:not(.dark):not(.theme-dark) .ag-compact-ctx-btn:hover {
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
 }
 
-/* 隐藏纯 /compact 触发的用户消息气泡 */
-[data-testid="user-input-step"][data-ag-compact-hidden="1"] {
+/* 隐藏纯 /compact 触发的整轮消息（含用户气泡与空响应占位） */
+[data-ag-compact-hidden="1"] {
   display: none !important;
+}
+
+/* 压缩轮次原位极简分割线胶囊 (.ag-compact-divider) */
+.ag-compact-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 4px 0;
+  padding: 2px 0;
+  user-select: none;
+  pointer-events: none;
+}
+
+.ag-compact-divider::before,
+.ag-compact-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: rgba(31, 30, 29, 0.10);
+}
+
+.ag-compact-divider-pill {
+  font-size: 11px !important;
+  font-weight: 450 !important;
+  line-height: 1.35 !important;
+  padding: 2px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+  color: rgba(31, 30, 29, 0.52);
+  background: rgba(31, 30, 29, 0.04);
+  border: 1px solid rgba(31, 30, 29, 0.08);
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark) .ag-compact-divider::before,
+:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark) .ag-compact-divider::after {
+  background: rgba(255, 255, 255, 0.10);
+}
+
+:is(html[data-ag-theme-mode="dark"] body, body.dark, body.theme-dark) .ag-compact-divider-pill {
+  color: rgba(234, 235, 241, 0.56);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
 }
 
 /* 压缩状态/结果浮窗提示 (#ag-compact-ctx-toast) */
@@ -149,3 +214,4 @@ body:not(.dark):not(.theme-dark) .ag-compact-ctx-btn:hover {
   0%, 100% { opacity: 0.35; transform: scale(0.85); }
   50% { opacity: 1; transform: scale(1.15); }
 }
+

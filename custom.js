@@ -1,8 +1,7 @@
 /**
- * user/custom.js — Antigravity 一键上下文压缩按钮扩展
- * 依赖：chuanban-antigravity-theme-patch（user/custom.js 前端扩展钩子）
- * 功能：在输入框底栏右侧挂载「压缩」按钮，点击自动触发 /compact 并提交，
- *       结合生成态生命周期追踪与 Ctx 指标监控，压缩完成后弹窗反馈。
+ * user/custom.js — 用户/对方 Agent 专属前端扩展钩子
+ * 功能：在输入框底栏右侧（“极速模式”左侧）挂载「压缩」按钮，
+ *       悬停显示小浮框「（压缩上下文）」，点击自动唤起斜杠菜单选中 /compact 胶囊并提交。
  */
 (function () {
   if (typeof window.__ag_user_custom_cleanup === 'function') {
@@ -13,14 +12,18 @@
 
   const BTN_ATTR = 'data-ag-compact-btn';
   const HIDDEN_STEP_ATTR = 'data-ag-compact-hidden';
+  const DIVIDER_ATTR = 'data-ag-compact-divider';
   const TT_ID = 'ag-compact-ctx-tooltip';
   const TOAST_ID = 'ag-compact-ctx-toast';
   const TT_TEXT = '（压缩上下文）';
+  const TT_COMPACTED_TEXT = '（本轮已压缩上下文，点击可再次压缩）';
   let disposed = false;
   let rafId = 0;
   let stepTimers = [];
   let toastHideTimer = 0;
   let monitorTimer = 0;
+  let initialScanDone = false;
+  const seenCompactSteps = new WeakSet();
 
   function clearStepTimers() {
     while (stepTimers.length > 0) {
@@ -101,18 +104,154 @@
     }
   }
 
+  function isEmptyOrCompactResponse(turnWrap) {
+    if (!turnWrap) return false;
+    const resp = turnWrap.querySelector('[data-testid="agent-response"]');
+    if (!resp) return true;
+    const cards = resp.querySelector('[data-testid="turn-cards-container"]');
+    if (cards && cards.children.length > 0) return false;
+    if (resp.querySelector('pre, table, img')) return false;
+    const clone = resp.cloneNode(true);
+    clone.querySelectorAll('.sr-only, button, [role="button"], svg').forEach((n) => n.remove());
+    const text = String(clone.textContent || '')
+      .replace(/(刚刚|几秒前|\d+\s*(秒|分钟|小时|天)前|just now|\d+\s*[smhd]\s*ago)/gi, '')
+      .replace(/\s+/g, '')
+      .trim();
+    return text.length === 0;
+  }
+
+  function extractCompactTimeLabel(step) {
+    if (!step) return '';
+    const txt = String(step.textContent || '');
+    const m = txt.match(/(刚刚|几秒前|\d+\s*(?:秒|分钟|小时|天)前|just now|\d+\s*[smhd]\s*ago)/i);
+    return m ? m[1].trim() : '';
+  }
+
+  function syncCompactDivider(turnWrap, step) {
+    if (!turnWrap || !turnWrap.parentElement) return;
+    const timeLabel = extractCompactTimeLabel(step);
+    const labelText = timeLabel ? '上下文已压缩 · ' + timeLabel : '上下文已压缩';
+    let divider = turnWrap.previousElementSibling;
+    if (!divider || !divider.hasAttribute(DIVIDER_ATTR)) {
+      divider = document.createElement('div');
+      divider.className = 'ag-compact-divider';
+      divider.setAttribute(DIVIDER_ATTR, '1');
+      divider.setAttribute('data-ag-token-ui', '1');
+      const pill = document.createElement('span');
+      pill.className = 'ag-compact-divider-pill';
+      pill.textContent = labelText;
+      divider.appendChild(pill);
+      turnWrap.parentElement.insertBefore(divider, turnWrap);
+    } else {
+      const pill = divider.querySelector('.ag-compact-divider-pill');
+      if (pill && pill.textContent !== labelText) {
+        pill.textContent = labelText;
+      }
+    }
+  }
+
+  function cleanupOrphanDividers() {
+    const dividers = document.querySelectorAll('[' + DIVIDER_ATTR + '="1"]');
+    for (let i = 0; i < dividers.length; i++) {
+      const div = dividers[i];
+      const next = div.nextElementSibling;
+      if (!next || !next.hasAttribute(HIDDEN_STEP_ATTR)) {
+        div.remove();
+      }
+    }
+  }
+
+  function updateCompactButtonState(isLatestCompacted) {
+    const btns = document.querySelectorAll('[' + BTN_ATTR + '="1"]');
+    for (let i = 0; i < btns.length; i++) {
+      const btn = btns[i];
+      if (isLatestCompacted) {
+        if (btn.getAttribute('data-compacted') !== '1') {
+          btn.setAttribute('data-compacted', '1');
+        }
+        if (btn.textContent !== '已压缩') {
+          btn.textContent = '已压缩';
+        }
+        if (btn.getAttribute('aria-label') !== '本轮已压缩上下文') {
+          btn.setAttribute('aria-label', '本轮已压缩上下文');
+        }
+      } else {
+        if (btn.hasAttribute('data-compacted')) {
+          btn.removeAttribute('data-compacted');
+        }
+        if (btn.textContent !== '压缩') {
+          btn.textContent = '压缩';
+        }
+        if (btn.getAttribute('aria-label') !== '压缩上下文') {
+          btn.setAttribute('aria-label', '压缩上下文');
+        }
+      }
+    }
+  }
+
   function hideCompactUserSteps() {
     if (disposed) return;
     const steps = document.querySelectorAll('[data-testid="user-input-step"]');
+    let newlyTriggeredStep = null;
+    let lastTurnWrap = null;
+
     for (let i = 0; i < steps.length; i++) {
       const step = steps[i];
-      if (step.hasAttribute(HIDDEN_STEP_ATTR)) continue;
+      const turnWrap =
+        step.closest('.flex.items-start') ||
+        (step.closest('[data-testid="user-message"]') &&
+          step.closest('[data-testid="user-message"]').parentElement);
+      if (turnWrap) {
+        lastTurnWrap = turnWrap;
+      }
+
       const bubble = step.querySelector('[data-testid="user-message-bubble"]');
       const content = step.querySelector('[data-testid="user-message-content"]');
       if (!bubble || !content) continue;
       const txt = String(content.textContent || '').trim().toLowerCase();
       if ((txt === 'compact' || txt === '/compact') && bubble.children.length <= 1) {
-        step.setAttribute(HIDDEN_STEP_ATTR, '1');
+        if (!seenCompactSteps.has(step)) {
+          seenCompactSteps.add(step);
+          if (initialScanDone) {
+            newlyTriggeredStep = step;
+          }
+        }
+        if (turnWrap && isEmptyOrCompactResponse(turnWrap)) {
+          if (!turnWrap.hasAttribute(HIDDEN_STEP_ATTR)) {
+            turnWrap.setAttribute(HIDDEN_STEP_ATTR, '1');
+          }
+          if (step.hasAttribute(HIDDEN_STEP_ATTR)) {
+            step.removeAttribute(HIDDEN_STEP_ATTR);
+          }
+          syncCompactDivider(turnWrap, step);
+        } else if (!step.hasAttribute(HIDDEN_STEP_ATTR)) {
+          step.setAttribute(HIDDEN_STEP_ATTR, '1');
+        }
+      }
+    }
+
+    cleanupOrphanDividers();
+
+    let isLatestCompacted = false;
+    if (lastTurnWrap && lastTurnWrap.hasAttribute(HIDDEN_STEP_ATTR)) {
+      let next = lastTurnWrap.nextElementSibling;
+      while (next && next.hasAttribute(DIVIDER_ATTR)) {
+        next = next.nextElementSibling;
+      }
+      isLatestCompacted = !next;
+    }
+    updateCompactButtonState(isLatestCompacted);
+
+    if (newlyTriggeredStep && !monitorTimer) {
+      const stepText = String(newlyTriggeredStep.textContent || '');
+      const isHistorical = /\d+\s*(分钟|小时|天)前|\d+\s*[mhd]\s*ago/i.test(stepText);
+      const turnWrap = newlyTriggeredStep.closest('.flex.items-start');
+      const isLatestTurn = turnWrap && !turnWrap.nextElementSibling;
+      if (!isHistorical && isLatestTurn) {
+        const box = document.querySelector('[id="antigravity.agentSidePanelInputBox"]');
+        const before = readCtxMetrics(box);
+        showToast('loading', '正在压缩上下文…', 0);
+        startCompactMonitor(box, before);
       }
     }
   }
@@ -157,7 +296,8 @@
     if (disposed || !btn || !btn.isConnected) return;
     const tt = ensureTooltip();
     if (!tt) return;
-    tt.textContent = text || TT_TEXT;
+    const defaultText = btn.getAttribute('data-compacted') === '1' ? TT_COMPACTED_TEXT : TT_TEXT;
+    tt.textContent = text || defaultText;
     const rect = btn.getBoundingClientRect();
     if (rect.width <= 0 && rect.height <= 0) return;
     tt.style.left = Math.round(rect.left + rect.width / 2) + 'px';
@@ -253,11 +393,13 @@
 
     editor.focus();
 
+    // 1. 先清空输入框内已有文本，防止多次点击拼接成 /compact/compact
     try {
       document.execCommand('selectAll', false, null);
       document.execCommand('delete', false, null);
     } catch (e) {}
 
+    // 2. 插入 /compact 唤起 Lexical 斜杠补全菜单 ([data-mention-menu])
     try {
       document.execCommand('insertText', false, '/compact');
     } catch (e) {}
@@ -292,6 +434,7 @@
         stepTimers.push(tRetry);
         return;
       }
+      // 兜底：尝试直接触发 Enter 提交
       try {
         editor.focus();
         editor.dispatchEvent(new KeyboardEvent('keydown', {
@@ -329,11 +472,13 @@
       }
     }
 
+    // 3. 轮询等待斜杠菜单渲染并点击内层 [data-testid="menu-option-label"]（触发 React onClickCapture 转换为胶囊节点）
     let attempts = 0;
     function pollAndSelectOption() {
       if (disposed) return;
       attempts++;
 
+      // 如果已经转换成 /compact 胶囊节点，直接重试点击发送
       if (findCompactPill()) {
         dispatchSendWithRetry(0);
         return;
@@ -352,6 +497,7 @@
       }
 
       if (targetLabel) {
+        // 点击内层节点以触发 React 选中并转为胶囊
         targetLabel.click();
         const tSend = setTimeout(() => waitPillAndSend(0), 60);
         stepTimers.push(tSend);
@@ -416,7 +562,7 @@
         rightGroup.insertBefore(btn, rightGroup.firstChild);
       }
     }
-    if (mountedNew && typeof ctx !== 'undefined' && ctx && typeof ctx.ensureMetricsPill === 'function') {
+    if (mountedNew && ctx && typeof ctx.ensureMetricsPill === 'function') {
       try {
         ctx.ensureMetricsPill(true);
       } catch (e) {}
@@ -434,6 +580,7 @@
 
   syncCompactButtons();
   hideCompactUserSteps();
+  initialScanDone = true;
 
   const observer =
     typeof MutationObserver !== 'undefined' && document.body
@@ -445,6 +592,8 @@
             if (
               t instanceof Element &&
               (t.hasAttribute(BTN_ATTR) ||
+                t.hasAttribute(DIVIDER_ATTR) ||
+                t.closest('[' + DIVIDER_ATTR + '="1"]') ||
                 t.id === TT_ID ||
                 t.id === TOAST_ID ||
                 t.closest('#' + TOAST_ID) ||
@@ -478,6 +627,7 @@
     if (tt) tt.remove();
     const toast = document.getElementById(TOAST_ID);
     if (toast) toast.remove();
+    document.querySelectorAll('[' + DIVIDER_ATTR + '="1"]').forEach((el) => el.remove());
     document.querySelectorAll('[' + HIDDEN_STEP_ATTR + '="1"]').forEach((el) => {
       el.removeAttribute(HIDDEN_STEP_ATTR);
     });
@@ -486,7 +636,7 @@
 
   window.__ag_user_custom_cleanup = cleanupAll;
 
-  if (typeof ctx !== 'undefined' && ctx && typeof ctx.onCleanup === 'function') {
+  if (ctx && typeof ctx.onCleanup === 'function') {
     ctx.onCleanup(cleanupAll);
   }
 })();
