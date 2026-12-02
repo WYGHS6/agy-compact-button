@@ -83,6 +83,23 @@
     return toast;
   }
 
+  function positionToast(toast) {
+    const el = toast || document.getElementById(TOAST_ID);
+    if (!el) return;
+    const anchor =
+      document.querySelector('[id="antigravity.agentSidePanelInputBox"]') ||
+      document.querySelector('[data-testid="agent-input-box"]') ||
+      document.querySelector('[' + DIVIDER_ATTR + '="1"]');
+    if (anchor) {
+      const rect = anchor.getBoundingClientRect();
+      if (rect.width > 0) {
+        el.style.left = Math.round(rect.left + rect.width / 2) + 'px';
+        return;
+      }
+    }
+    el.style.left = '';
+  }
+
   function showToast(state, message, durationMs) {
     if (disposed) return;
     const toast = ensureToast();
@@ -94,6 +111,7 @@
     toast.setAttribute('data-state', state || 'info');
     const label = toast.querySelector('.ag-toast-text');
     if (label) label.textContent = message;
+    positionToast(toast);
     toast.setAttribute('data-visible', '1');
     if (durationMs && durationMs > 0) {
       toastHideTimer = setTimeout(() => {
@@ -210,13 +228,33 @@
       if (!bubble || !content) continue;
       const txt = String(content.textContent || '').trim().toLowerCase();
       if ((txt === 'compact' || txt === '/compact') && bubble.children.length <= 1) {
+        let isNewTrigger = false;
         if (!seenCompactSteps.has(step)) {
           seenCompactSteps.add(step);
           if (initialScanDone) {
             newlyTriggeredStep = step;
+            isNewTrigger = true;
           }
         }
-        if (turnWrap && isEmptyOrCompactResponse(turnWrap)) {
+        let nextTurn = turnWrap ? turnWrap.nextElementSibling : null;
+        while (nextTurn && nextTurn.hasAttribute(DIVIDER_ATTR)) {
+          nextTurn = nextTurn.nextElementSibling;
+        }
+        const isLatestTurn = Boolean(turnWrap && !nextTurn);
+        const stepText = String(step.textContent || '');
+        const isHistorical = /\d+\s*(分钟|小时|天)前|\d+\s*[mhd]\s*ago/i.test(stepText);
+        const isPendingCompact =
+          isLatestTurn &&
+          (Boolean(monitorTimer) || isGeneratingNow() || (isNewTrigger && !isHistorical));
+
+        if (isPendingCompact) {
+          if (turnWrap && turnWrap.hasAttribute(HIDDEN_STEP_ATTR)) {
+            turnWrap.removeAttribute(HIDDEN_STEP_ATTR);
+          }
+          if (!step.hasAttribute(HIDDEN_STEP_ATTR)) {
+            step.setAttribute(HIDDEN_STEP_ATTR, '1');
+          }
+        } else if (turnWrap && isEmptyOrCompactResponse(turnWrap)) {
           if (!turnWrap.hasAttribute(HIDDEN_STEP_ATTR)) {
             turnWrap.setAttribute(HIDDEN_STEP_ATTR, '1');
           }
@@ -341,6 +379,7 @@
         const dropped = after.tokens < before.tokens * 0.85 || after.pct <= before.pct - 3;
         if (dropped) {
           clearMonitorTimer();
+          hideCompactUserSteps();
           showToast('success', '上下文压缩成功（' + before.pctText + ' → ' + after.pctText + '）', 4500);
           return;
         }
@@ -356,6 +395,7 @@
         }
         if (Date.now() - finishedAt >= settleDelayMs) {
           clearMonitorTimer();
+          hideCompactUserSteps();
           if (before && after && after.tokens >= before.tokens * 0.95) {
             showToast('success', '上下文压缩已完成（Ctx 指标将在下轮对话刷新）', 4500);
           } else {
@@ -368,6 +408,7 @@
       const timeoutLimit = hasStartedGenerating ? maxRunWaitMs : maxStartWaitMs;
       if (elapsed >= timeoutLimit) {
         clearMonitorTimer();
+        hideCompactUserSteps();
         if (!before && after) {
           showToast('success', '压缩指令已执行（当前 ' + after.pctText + '）', 4500);
         } else if (hasStartedGenerating) {
@@ -611,9 +652,19 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
+  function onWindowResize() {
+    const toast = document.getElementById(TOAST_ID);
+    if (toast && toast.getAttribute('data-visible') === '1') {
+      positionToast(toast);
+    }
+  }
+
+  window.addEventListener('resize', onWindowResize);
+
   function cleanupAll() {
     if (disposed) return;
     disposed = true;
+    window.removeEventListener('resize', onWindowResize);
     if (observer) observer.disconnect();
     if (rafId) cancelAnimationFrame(rafId);
     clearStepTimers();
