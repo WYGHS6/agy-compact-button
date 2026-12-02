@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "agy-compact-button": {
+      "command": "node",
+      "args": [
+        "server/compact_mcp.mjs"
+      ]
+    }
+  }
+}

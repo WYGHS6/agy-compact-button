@@ -603,7 +603,7 @@
         rightGroup.insertBefore(btn, rightGroup.firstChild);
       }
     }
-    if (mountedNew && ctx && typeof ctx.ensureMetricsPill === 'function') {
+    if (mountedNew && typeof ctx !== 'undefined' && ctx && typeof ctx.ensureMetricsPill === 'function') {
       try {
         ctx.ensureMetricsPill(true);
       } catch (e) {}
@@ -687,7 +687,7 @@
 
   window.__ag_user_custom_cleanup = cleanupAll;
 
-  if (ctx && typeof ctx.onCleanup === 'function') {
+  if (typeof ctx !== 'undefined' && ctx && typeof ctx.onCleanup === 'function') {
     ctx.onCleanup(cleanupAll);
   }
 })();
