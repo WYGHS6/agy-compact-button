@@ -52,6 +52,12 @@ body:not(.dark):not(.theme-dark) .ag-compact-ctx-btn:hover {
   transform: translateY(0.5px);
 }
 
+/* 兼容 theme-patch v6.3.9：防止其 > div:last-child > * { order: 3 !important } 将压缩按钮挤到发送按钮旁 */
+html[data-ag-metrics-active="1"] :is(#antigravity\.agentSidePanelInputBox, [id="antigravity.agentSidePanelInputBox"])[data-ag-pill-visible="1"] div[data-ag-row-mode] > div:last-child > .ag-compact-ctx-btn[data-ag-compact-btn="1"] {
+  order: 0 !important;
+  flex-shrink: 0 !important;
+}
+
 .ag-compact-ctx-btn[data-compacted="1"] {
   gap: 5px;
   color: #16a34a !important;

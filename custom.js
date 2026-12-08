@@ -52,16 +52,46 @@
     const pill =
       (box && box.querySelector('[data-ag-metrics-pill="1"], .ag-live-metrics-pill, #ag-live-metrics-pill')) ||
       document.querySelector('[data-ag-metrics-pill="1"], .ag-live-metrics-pill, #ag-live-metrics-pill');
-    if (!pill) return null;
-    const text = String(pill.textContent || '');
-    const m = text.match(/Ctx\s+([0-9.]+[kKmM]?)\s*\/\s*([0-9.]+[kKmM]?)\s*\((\d+(?:\.\d+)?)%\)/i);
-    if (!m) return null;
+    if (pill) {
+      const text = String(pill.textContent || '');
+      const m = text.match(/Ctx\s+([0-9.]+[kKmM]?)\s*\/\s*([0-9.]+[kKmM]?)\s*\((\d+(?:\.\d+)?)%\)/i);
+      if (m) {
+        return {
+          usedRaw: m[1],
+          maxRaw: m[2],
+          tokens: parseTokenCount(m[1]),
+          pct: parseFloat(m[3]),
+          pctText: m[3] + '%'
+        };
+      }
+      const m2 = text.match(/([0-9.]+)\s*([kKmM]?)\s*\/\s*([0-9.]+)\s*([kKmM])/i);
+      if (m2) {
+        const maxTok = parseTokenCount(m2[3] + m2[4]);
+        const usedTok = parseTokenCount(m2[1] + (m2[2] || m2[4]));
+        if (Number.isFinite(usedTok) && Number.isFinite(maxTok) && maxTok > 0) {
+          const pct = Math.round((usedTok / maxTok) * 1000) / 10;
+          return {
+            usedRaw: m2[1] + (m2[2] || m2[4]),
+            maxRaw: m2[3] + m2[4],
+            tokens: usedTok,
+            pct,
+            pctText: (Number.isInteger(pct) ? String(pct) : pct.toFixed(1)) + '%'
+          };
+        }
+      }
+    }
+    const ctxBtn =
+      (box && box.querySelector('button[data-testid="context-usage-indicator"]')) ||
+      document.querySelector('button[data-testid="context-usage-indicator"]');
+    const aria = ctxBtn ? String(ctxBtn.getAttribute('aria-label') || '') : '';
+    const m3 = aria.match(/(\d+(?:\.\d+)?)%/);
+    if (!m3) return null;
     return {
-      usedRaw: m[1],
-      maxRaw: m[2],
-      tokens: parseTokenCount(m[1]),
-      pct: parseFloat(m[3]),
-      pctText: m[3] + '%'
+      usedRaw: '',
+      maxRaw: '',
+      tokens: NaN,
+      pct: parseFloat(m3[1]),
+      pctText: m3[1] + '%'
     };
   }
 
@@ -122,6 +152,22 @@
     }
   }
 
+  function extractCompactRetryCount(resp) {
+    if (!resp) return 0;
+    const clone = resp.cloneNode(true);
+    clone.querySelectorAll('.sr-only, button, [role="button"], svg').forEach((n) => n.remove());
+    const raw = String(clone.textContent || '');
+    const idMatches = raw.match(/Error\s*ID\s*[:：]\s*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-\d+)?/gi);
+    if (idMatches && idMatches.length > 0) return idMatches.length;
+    const msgMatches = raw.match(/Agent\s*(?:因错误已终止执行|terminated\s*due\s*to\s*error|execution\s*terminated\s*due\s*to\s*error)/gi);
+    return msgMatches ? msgMatches.length : 0;
+  }
+
+  function countCompactRetryErrors(turnWrap) {
+    if (!turnWrap) return 0;
+    return extractCompactRetryCount(turnWrap.querySelector('[data-testid="agent-response"]'));
+  }
+
   function isEmptyOrCompactResponse(turnWrap) {
     if (!turnWrap) return false;
     const resp = turnWrap.querySelector('[data-testid="agent-response"]');
@@ -129,10 +175,20 @@
     const cards = resp.querySelector('[data-testid="turn-cards-container"]');
     if (cards && cards.children.length > 0) return false;
     if (resp.querySelector('pre, table, img')) return false;
+    if (resp.querySelector('[data-testid="planner-response-text"], [data-testid="worked-for-collapsible"]')) return false;
+    const btns = resp.querySelectorAll('button');
+    for (let i = 0; i < btns.length; i++) {
+      const bt = String(btns[i].textContent || '').trim();
+      if (/^(重试|Retry|Try again|再试一次)$/i.test(bt)) return false;
+    }
     const clone = resp.cloneNode(true);
     clone.querySelectorAll('.sr-only, button, [role="button"], svg').forEach((n) => n.remove());
     const text = String(clone.textContent || '')
-      .replace(/(刚刚|几秒前|\d+\s*(秒|分钟|小时|天)前|just now|\d+\s*[smhd]\s*ago)/gi, '')
+      .replace(/(刚刚|几秒前|\d+\s*(秒|分钟|小时|天)前|just now|\d+\s*[smhd]\s*ago)/gi, ' ')
+      .replace(/Agent\s*因错误已终止执行[。.]?/gi, ' ')
+      .replace(/Agent\s*terminated\s*due\s*to\s*error[。.]?/gi, ' ')
+      .replace(/Agent\s*execution\s*terminated\s*due\s*to\s*error[。.]?/gi, ' ')
+      .replace(/Error\s*ID\s*[:：]\s*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-\d+)?/gi, ' ')
       .replace(/\s+/g, '')
       .trim();
     return text.length === 0;
@@ -149,21 +205,33 @@
     if (!turnWrap || !turnWrap.parentElement) return;
     const timeLabel = extractCompactTimeLabel(step);
     const labelText = timeLabel ? '上下文已压缩 · ' + timeLabel : '上下文已压缩';
+    const retryCount = countCompactRetryErrors(turnWrap);
+    const retryTitle = retryCount > 0 ? '压缩中途出现 ' + retryCount + ' 次瞬时中断，已自动重试完成' : '';
     let divider = turnWrap.previousElementSibling;
+    let pill = null;
     if (!divider || !divider.hasAttribute(DIVIDER_ATTR)) {
       divider = document.createElement('div');
       divider.className = 'ag-compact-divider';
       divider.setAttribute(DIVIDER_ATTR, '1');
       divider.setAttribute('data-ag-token-ui', '1');
-      const pill = document.createElement('span');
+      pill = document.createElement('span');
       pill.className = 'ag-compact-divider-pill';
       pill.textContent = labelText;
       divider.appendChild(pill);
       turnWrap.parentElement.insertBefore(divider, turnWrap);
     } else {
-      const pill = divider.querySelector('.ag-compact-divider-pill');
+      pill = divider.querySelector('.ag-compact-divider-pill');
       if (pill && pill.textContent !== labelText) {
         pill.textContent = labelText;
+      }
+    }
+    if (pill) {
+      if (retryTitle) {
+        if (pill.getAttribute('title') !== retryTitle) {
+          pill.setAttribute('title', retryTitle);
+        }
+      } else if (pill.hasAttribute('title')) {
+        pill.removeAttribute('title');
       }
     }
   }
@@ -399,7 +467,7 @@
           if (before && after && after.tokens >= before.tokens * 0.95) {
             showToast('success', '上下文压缩已完成（Ctx 指标将在下轮对话刷新）', 4500);
           } else {
-            showToast('success', '上下文压缩已完成（当前 ' + (after ? after.pctText : '未知') + '）', 4500);
+            showToast('success', '上下文压缩已完成' + (after ? '（当前 ' + after.pctText + '）' : ''), 4500);
           }
           return;
         }
@@ -409,12 +477,13 @@
       if (elapsed >= timeoutLimit) {
         clearMonitorTimer();
         hideCompactUserSteps();
+        const suffix = after ? '（当前 ' + after.pctText + '）' : '';
         if (!before && after) {
-          showToast('success', '压缩指令已执行（当前 ' + after.pctText + '）', 4500);
+          showToast('success', '压缩指令已执行' + suffix, 4500);
         } else if (hasStartedGenerating) {
-          showToast('warn', '压缩运行超时（当前 ' + (after ? after.pctText : '未知') + '）', 5000);
+          showToast('warn', '压缩运行超时' + suffix, 5000);
         } else {
-          showToast('warn', '压缩未启动或已超时（当前 ' + (after ? after.pctText : '未知') + '）', 5000);
+          showToast('warn', '压缩未启动或已超时' + suffix, 5000);
         }
       }
     }, 400);
