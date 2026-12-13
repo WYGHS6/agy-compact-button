@@ -48,7 +48,16 @@
     return val;
   }
 
+  function isCtxCompactedSinceLastCall(box) {
+    const ctxBtn =
+      (box && box.querySelector('button[data-testid="context-usage-indicator"]')) ||
+      document.querySelector('button[data-testid="context-usage-indicator"]');
+    const aria = ctxBtn ? String(ctxBtn.getAttribute('aria-label') || '') : '';
+    return /已压缩|compacted/i.test(aria);
+  }
+
   function readCtxMetrics(box) {
+    const compacted = isCtxCompactedSinceLastCall(box);
     const pill =
       (box && box.querySelector('[data-ag-metrics-pill="1"], .ag-live-metrics-pill, #ag-live-metrics-pill')) ||
       document.querySelector('[data-ag-metrics-pill="1"], .ag-live-metrics-pill, #ag-live-metrics-pill');
@@ -61,7 +70,8 @@
           maxRaw: m[2],
           tokens: parseTokenCount(m[1]),
           pct: parseFloat(m[3]),
-          pctText: m[3] + '%'
+          pctText: m[3] + '%',
+          compacted
         };
       }
       const m2 = text.match(/([0-9.]+)\s*([kKmM]?)\s*\/\s*([0-9.]+)\s*([kKmM])/i);
@@ -75,7 +85,8 @@
             maxRaw: m2[3] + m2[4],
             tokens: usedTok,
             pct,
-            pctText: (Number.isInteger(pct) ? String(pct) : pct.toFixed(1)) + '%'
+            pctText: (Number.isInteger(pct) ? String(pct) : pct.toFixed(1)) + '%',
+            compacted
           };
         }
       }
@@ -91,7 +102,8 @@
       maxRaw: '',
       tokens: NaN,
       pct: parseFloat(m3[1]),
-      pctText: m3[1] + '%'
+      pctText: m3[1] + '%',
+      compacted
     };
   }
 
@@ -419,10 +431,34 @@
   }
 
   function isGeneratingNow(box) {
-    return Boolean(
-      (box && box.querySelector('button[data-testid="input-cancel-button"]')) ||
-      document.querySelector('button[data-testid="input-cancel-button"]')
-    );
+    const sel =
+      'button[data-testid="input-cancel-button"], ' +
+      'button[data-testid="cancel-button"], ' +
+      'button[data-testid="stop-button"], ' +
+      'button[aria-label*="Stop"], ' +
+      'button[aria-label*="停止"]';
+    return Boolean((box && box.querySelector(sel)) || document.querySelector(sel));
+  }
+
+  function hasLatestCompactTurnSettled() {
+    const steps = document.querySelectorAll('[data-testid="user-input-step"]');
+    if (!steps || steps.length === 0) return false;
+    const lastStep = steps[steps.length - 1];
+    const content = lastStep.querySelector('[data-testid="user-message-content"]');
+    const txt = content ? String(content.textContent || '').trim().toLowerCase() : '';
+    if (txt !== 'compact' && txt !== '/compact') return false;
+    const turnWrap =
+      lastStep.closest('.flex.items-start') ||
+      (lastStep.closest('[data-testid="user-message"]') &&
+        lastStep.closest('[data-testid="user-message"]').parentElement);
+    if (!turnWrap) return false;
+    let nextTurn = turnWrap.nextElementSibling;
+    while (nextTurn && nextTurn.hasAttribute(DIVIDER_ATTR)) {
+      nextTurn = nextTurn.nextElementSibling;
+    }
+    if (nextTurn) return false;
+    if (!isEmptyOrCompactResponse(turnWrap)) return false;
+    return Boolean(extractCompactTimeLabel(lastStep));
   }
 
   function startCompactMonitor(box, before) {
@@ -430,7 +466,9 @@
     const startAt = Date.now();
     const maxStartWaitMs = 20000;
     const maxRunWaitMs = 180000;
-    const settleDelayMs = 1600;
+    const settleDelayMs = 2600;
+    const fastSettleDelayMs = 900;
+    const beforeCompacted = before ? Boolean(before.compacted) : isCtxCompactedSinceLastCall(box);
     let hasStartedGenerating = isGeneratingNow(box);
     let finishedAt = 0;
 
@@ -441,36 +479,62 @@
       }
       hideCompactUserSteps();
       const after = readCtxMetrics(box);
+      const nowCompacted = after ? Boolean(after.compacted) : isCtxCompactedSinceLastCall(box);
       const elapsed = Date.now() - startAt;
-
-      if (before && after) {
-        const dropped = after.tokens < before.tokens * 0.85 || after.pct <= before.pct - 3;
-        if (dropped) {
-          clearMonitorTimer();
-          hideCompactUserSteps();
-          showToast('success', '上下文压缩成功（' + before.pctText + ' → ' + after.pctText + '）', 4500);
-          return;
-        }
-      }
-
       const running = isGeneratingNow(box);
+      const turnSettled = hasLatestCompactTurnSettled();
+
+      const tokenDropped =
+        before &&
+        after &&
+        Number.isFinite(before.tokens) &&
+        Number.isFinite(after.tokens) &&
+        after.tokens < before.tokens * 0.85;
+      const pctDropped =
+        before &&
+        after &&
+        Number.isFinite(before.pct) &&
+        Number.isFinite(after.pct) &&
+        after.pct <= before.pct - 3;
+      const dropped = Boolean(tokenDropped || pctDropped);
+
       if (running) {
         hasStartedGenerating = true;
         finishedAt = 0;
-      } else if (hasStartedGenerating) {
+        return;
+      }
+
+      if (dropped || (!beforeCompacted && nowCompacted)) {
+        clearMonitorTimer();
+        hideCompactUserSteps();
+        if (dropped && before && after) {
+          showToast('success', '上下文压缩成功（' + before.pctText + ' → ' + after.pctText + '）', 4500);
+        } else {
+          showToast('success', '上下文压缩已完成' + (after ? '（当前 ' + after.pctText + '）' : ''), 4500);
+        }
+        return;
+      }
+
+      if (hasStartedGenerating) {
         if (!finishedAt) {
           finishedAt = Date.now();
         }
-        if (Date.now() - finishedAt >= settleDelayMs) {
+        const neededWait = turnSettled ? fastSettleDelayMs : settleDelayMs;
+        if (Date.now() - finishedAt >= neededWait) {
           clearMonitorTimer();
           hideCompactUserSteps();
-          if (before && after && after.tokens >= before.tokens * 0.95) {
+          if (before && after && Number.isFinite(before.pct) && Number.isFinite(after.pct) && after.pct >= before.pct && !nowCompacted) {
             showToast('success', '上下文压缩已完成（Ctx 指标将在下轮对话刷新）', 4500);
           } else {
             showToast('success', '上下文压缩已完成' + (after ? '（当前 ' + after.pctText + '）' : ''), 4500);
           }
           return;
         }
+      } else if (elapsed >= 1200 && turnSettled) {
+        clearMonitorTimer();
+        hideCompactUserSteps();
+        showToast('success', '上下文压缩已完成' + (after ? '（当前 ' + after.pctText + '）' : ''), 4500);
+        return;
       }
 
       const timeoutLimit = hasStartedGenerating ? maxRunWaitMs : maxStartWaitMs;
@@ -478,7 +542,7 @@
         clearMonitorTimer();
         hideCompactUserSteps();
         const suffix = after ? '（当前 ' + after.pctText + '）' : '';
-        if (!before && after) {
+        if (turnSettled || (!before && after)) {
           showToast('success', '压缩指令已执行' + suffix, 4500);
         } else if (hasStartedGenerating) {
           showToast('warn', '压缩运行超时' + suffix, 5000);
