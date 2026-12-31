@@ -1,110 +1,106 @@
-/**
- * user/custom.js — 用户/对方 Agent 专属前端扩展钩子
- * 功能：在输入框底栏右侧（“极速模式”左侧）挂载「压缩」按钮，
- *       悬停显示小浮框「（压缩上下文）」，点击自动唤起斜杠菜单选中 /compact 胶囊并提交。
- */
-(function () {
-  if (typeof window.__ag_user_custom_cleanup === 'function') {
-    try {
-      window.__ag_user_custom_cleanup();
-    } catch (e) {}
+;((host)=>{
+  'use strict';
+  const {id,version,cleanup,style}={
+  "id": "agy-compact-button",
+  "version": "2.1.0",
+  "cleanup": "__ag_compact_btn_cleanup",
+  "style": "ag-compact-btn-style"
+};
+  const registry=window.__agyPublicPluginsV1 ||= Object.create(null);
+  const owner=host && typeof host.onCleanup==='function'?'theme':'native';
+  const prev=registry[id];
+  if(owner==='native'&&prev?.alive?.()&&prev.owner==='theme')return;
+  if (prev?.dispose) prev.dispose();
+  if(id==='agy-selection-translate'&&typeof window.__ag_translate_cleanup==='function'){
+    window.__ag_translate_cleanup();
+    delete window.__ag_translate_cleanup;
   }
-
+  const subscriptions=new Set();
+  const scoped=Object.create(host||null);
+  Object.defineProperty(scoped,'onCleanup',{value:fn=>{if(typeof fn==='function')subscriptions.add(fn)}});
+  let fn,dead=false;
+  const entry={owner,version,alive:()=>!dead&&registry[id]===entry&&window[cleanup]===dispose,dispose};
+  function dispose(){
+    if(dead)return;
+    dead=true;
+    if(registry[id]!==entry)return;
+    try{
+      for(const cb of subscriptions)try{cb()}catch{}
+      if(fn&&!subscriptions.has(fn))fn();
+    }finally{
+      subscriptions.clear();
+      if(window[cleanup]===dispose)delete window[cleanup];
+      if(owner==='native')document.getElementById(style)?.remove();
+      if(registry[id]===entry)delete registry[id];
+    }
+  }
+  registry[id]=entry;
+  try{
+    ((ctx)=>{
+/* AGY 一键压缩 2.1.0 */
+(function () {
+  'use strict';
+  if (typeof window.__ag_compact_btn_cleanup === 'function') window.__ag_compact_btn_cleanup();
+  const bridge = window.__agyComposerV1 ||= { owner: null };
   const BTN_ATTR = 'data-ag-compact-btn';
-  const HIDDEN_STEP_ATTR = 'data-ag-compact-hidden';
   const DIVIDER_ATTR = 'data-ag-compact-divider';
   const TT_ID = 'ag-compact-ctx-tooltip';
   const TOAST_ID = 'ag-compact-ctx-toast';
-  const TT_TEXT = '（压缩上下文）';
-  const TT_COMPACTED_TEXT = '（本轮已压缩上下文，点击可再次压缩）';
+  const BOX = '[id="antigravity.agentSidePanelInputBox"]';
+  const EDITOR = '[data-lexical-editor="true"], [contenteditable="true"], textarea';
+  const PILL = '[data-uri="slashCommand:compact"], [data-beautiful-mention="/compact"]';
+  const SEND = 'button[data-testid="send-button"], button[data-testid="input-send-button"], button.agy-send-button, button[aria-label="发送"], button[aria-label="Send"]';
+  const STOP = 'button[data-testid="input-cancel-button"], button[data-testid="cancel-button"], button[data-testid="stop-button"], button[aria-label*="Stop generating"], button[aria-label*="停止生成"]';
+  const STEP = '[data-testid="user-input-step"]';
+  const COMPACT_INSTRUCTION = '保留任务目标、关键决定及原因、改动文件与位置、已验证结果、未验证项、剩余风险和下一步';
+  const composing = new WeakSet();
+  const buttons = new Set();
+  const confirmations = new Map();
   let disposed = false;
-  let rafId = 0;
-  let stepTimers = [];
   let toastHideTimer = 0;
-  let monitorTimer = 0;
-  let initialScanDone = false;
-  const seenCompactSteps = new WeakSet();
+  let toastBox = null;
+  let active = null;
+  let monitor = null;
+  let syncTimer = 0;
+  let route = location.pathname;
+  let menuAnchor = null;
+  let menuRoute = route;
 
-  function clearStepTimers() {
-    while (stepTimers.length > 0) {
-      clearTimeout(stepTimers.pop());
-    }
+  function visible(el) {
+    return !!el && el.isConnected && !el.closest('[hidden], [aria-hidden="true"], [inert]') && el.getClientRects().length > 0;
   }
 
-  function clearMonitorTimer() {
-    if (monitorTimer) {
-      clearInterval(monitorTimer);
-      monitorTimer = 0;
-    }
+  function unique(root, selector) {
+    const nodes = Array.from(root.querySelectorAll(selector)).filter(visible);
+    return nodes.length === 1 ? nodes[0] : null;
   }
 
-  function parseTokenCount(raw) {
-    const m = String(raw || '').trim().match(/^([0-9]+(?:\.[0-9]+)?)\s*([kKmM]?)$/);
-    if (!m) return NaN;
-    const val = parseFloat(m[1]);
-    const unit = (m[2] || '').toLowerCase();
-    if (unit === 'k') return val * 1000;
-    if (unit === 'm') return val * 1000000;
-    return val;
+  function currentEditor(box) {
+    const lexical = unique(box, '[data-lexical-editor="true"]');
+    return lexical || unique(box, EDITOR);
   }
 
-  function isCtxCompactedSinceLastCall(box) {
-    const ctxBtn =
-      (box && box.querySelector('button[data-testid="context-usage-indicator"]')) ||
-      document.querySelector('button[data-testid="context-usage-indicator"]');
-    const aria = ctxBtn ? String(ctxBtn.getAttribute('aria-label') || '') : '';
-    return /已压缩|compacted/i.test(aria);
+  function normalize(raw) {
+    return String(raw ?? '').replace(/[\u200B\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
   }
 
-  function readCtxMetrics(box) {
-    const compacted = isCtxCompactedSinceLastCall(box);
-    const pill =
-      (box && box.querySelector('[data-ag-metrics-pill="1"], .ag-live-metrics-pill, #ag-live-metrics-pill')) ||
-      document.querySelector('[data-ag-metrics-pill="1"], .ag-live-metrics-pill, #ag-live-metrics-pill');
-    if (pill) {
-      const text = String(pill.textContent || '');
-      const m = text.match(/Ctx\s+([0-9.]+[kKmM]?)\s*\/\s*([0-9.]+[kKmM]?)\s*\((\d+(?:\.\d+)?)%\)/i);
-      if (m) {
-        return {
-          usedRaw: m[1],
-          maxRaw: m[2],
-          tokens: parseTokenCount(m[1]),
-          pct: parseFloat(m[3]),
-          pctText: m[3] + '%',
-          compacted
-        };
-      }
-      const m2 = text.match(/([0-9.]+)\s*([kKmM]?)\s*\/\s*([0-9.]+)\s*([kKmM])/i);
-      if (m2) {
-        const maxTok = parseTokenCount(m2[3] + m2[4]);
-        const usedTok = parseTokenCount(m2[1] + (m2[2] || m2[4]));
-        if (Number.isFinite(usedTok) && Number.isFinite(maxTok) && maxTok > 0) {
-          const pct = Math.round((usedTok / maxTok) * 1000) / 10;
-          return {
-            usedRaw: m2[1] + (m2[2] || m2[4]),
-            maxRaw: m2[3] + m2[4],
-            tokens: usedTok,
-            pct,
-            pctText: (Number.isInteger(pct) ? String(pct) : pct.toFixed(1)) + '%',
-            compacted
-          };
-        }
-      }
-    }
-    const ctxBtn =
-      (box && box.querySelector('button[data-testid="context-usage-indicator"]')) ||
-      document.querySelector('button[data-testid="context-usage-indicator"]');
-    const aria = ctxBtn ? String(ctxBtn.getAttribute('aria-label') || '') : '';
-    const m3 = aria.match(/(\d+(?:\.\d+)?)%/);
-    if (!m3) return null;
-    return {
-      usedRaw: '',
-      maxRaw: '',
-      tokens: NaN,
-      pct: parseFloat(m3[1]),
-      pctText: m3[1] + '%',
-      compacted
-    };
+  function readText(editor) {
+    return normalize(typeof editor.value === 'string' ? editor.value : editor.innerText || editor.textContent);
+  }
+
+  function hasPending(box, editor) {
+    return !!(bridge.hasPendingPaste?.() || box.matches('[data-ag-has-paste-chips="1"]') ||
+      box.querySelector('[data-ag-has-paste-chips="1"], [data-testid*="attachment-chip"], [data-testid*="file-chip"], [data-testid*="image-preview"], [data-testid="attachment"], [data-testid="attachment-preview"]') ||
+      editor.querySelector('img, video, audio, [data-attachment-id]'));
+  }
+
+  function generating(box) {
+    return Array.from(box.querySelectorAll(STOP)).some(visible) || Array.from(document.querySelectorAll(STOP)).some(visible);
+  }
+
+  function notify(box, state, text) {
+    toastBox = box;
+    showToast(state, text, 4000);
   }
 
   function ensureToast() {
@@ -113,6 +109,8 @@
     if (!toast) {
       toast = document.createElement('div');
       toast.id = TOAST_ID;
+      toast.setAttribute('role', 'status');
+      toast.setAttribute('aria-live', 'polite');
       toast.setAttribute('data-ag-token-ui', '1');
       const dot = document.createElement('span');
       dot.className = 'ag-toast-dot';
@@ -128,18 +126,32 @@
   function positionToast(toast) {
     const el = toast || document.getElementById(TOAST_ID);
     if (!el) return;
-    const anchor =
-      document.querySelector('[id="antigravity.agentSidePanelInputBox"]') ||
-      document.querySelector('[data-testid="agent-input-box"]') ||
-      document.querySelector('[' + DIVIDER_ATTR + '="1"]');
+    const anchor = toastBox?.querySelector('.surface-composer-card') || toastBox;
     if (anchor) {
       const rect = anchor.getBoundingClientRect();
-      if (rect.width > 0) {
-        el.style.left = Math.round(rect.left + rect.width / 2) + 'px';
+      if (rect.width > 0 && rect.top > 0) {
+        const half = Math.ceil(el.offsetWidth / 2) + 8;
+        el.style.left = Math.max(half, Math.min(window.innerWidth - half, Math.round(rect.left + rect.width / 2))) + 'px';
+        el.style.top = 'auto';
+        el.style.bottom = Math.max(8, Math.round(window.innerHeight - rect.top + 14)) + 'px';
         return;
       }
     }
     el.style.left = '';
+    el.style.top = 'auto';
+    el.style.bottom = '';
+  }
+
+  let toastOriginPath = '';
+
+  function hideToast() {
+    if (toastHideTimer) {
+      clearTimeout(toastHideTimer);
+      toastHideTimer = 0;
+    }
+    const el = document.getElementById(TOAST_ID);
+    if (el) el.removeAttribute('data-visible');
+    toastOriginPath = '';
   }
 
   function showToast(state, message, durationMs) {
@@ -150,6 +162,7 @@
       clearTimeout(toastHideTimer);
       toastHideTimer = 0;
     }
+    toastOriginPath = String(location.pathname || '');
     toast.setAttribute('data-state', state || 'info');
     const label = toast.querySelector('.ag-toast-text');
     if (label) label.textContent = message;
@@ -160,219 +173,11 @@
         toastHideTimer = 0;
         const el = document.getElementById(TOAST_ID);
         if (el) el.removeAttribute('data-visible');
+        toastOriginPath = '';
       }, durationMs);
     }
   }
 
-  function extractCompactRetryCount(resp) {
-    if (!resp) return 0;
-    const clone = resp.cloneNode(true);
-    clone.querySelectorAll('.sr-only, button, [role="button"], svg').forEach((n) => n.remove());
-    const raw = String(clone.textContent || '');
-    const idMatches = raw.match(/Error\s*ID\s*[:：]\s*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-\d+)?/gi);
-    if (idMatches && idMatches.length > 0) return idMatches.length;
-    const msgMatches = raw.match(/Agent\s*(?:因错误已终止执行|terminated\s*due\s*to\s*error|execution\s*terminated\s*due\s*to\s*error)/gi);
-    return msgMatches ? msgMatches.length : 0;
-  }
-
-  function countCompactRetryErrors(turnWrap) {
-    if (!turnWrap) return 0;
-    return extractCompactRetryCount(turnWrap.querySelector('[data-testid="agent-response"]'));
-  }
-
-  function isEmptyOrCompactResponse(turnWrap) {
-    if (!turnWrap) return false;
-    const resp = turnWrap.querySelector('[data-testid="agent-response"]');
-    if (!resp) return true;
-    const cards = resp.querySelector('[data-testid="turn-cards-container"]');
-    if (cards && cards.children.length > 0) return false;
-    if (resp.querySelector('pre, table, img')) return false;
-    if (resp.querySelector('[data-testid="planner-response-text"], [data-testid="worked-for-collapsible"]')) return false;
-    const btns = resp.querySelectorAll('button');
-    for (let i = 0; i < btns.length; i++) {
-      const bt = String(btns[i].textContent || '').trim();
-      if (/^(重试|Retry|Try again|再试一次)$/i.test(bt)) return false;
-    }
-    const clone = resp.cloneNode(true);
-    clone.querySelectorAll('.sr-only, button, [role="button"], svg').forEach((n) => n.remove());
-    const text = String(clone.textContent || '')
-      .replace(/(刚刚|几秒前|\d+\s*(秒|分钟|小时|天)前|just now|\d+\s*[smhd]\s*ago)/gi, ' ')
-      .replace(/Agent\s*因错误已终止执行[。.]?/gi, ' ')
-      .replace(/Agent\s*terminated\s*due\s*to\s*error[。.]?/gi, ' ')
-      .replace(/Agent\s*execution\s*terminated\s*due\s*to\s*error[。.]?/gi, ' ')
-      .replace(/Error\s*ID\s*[:：]\s*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-\d+)?/gi, ' ')
-      .replace(/\s+/g, '')
-      .trim();
-    return text.length === 0;
-  }
-
-  function extractCompactTimeLabel(step) {
-    if (!step) return '';
-    const txt = String(step.textContent || '');
-    const m = txt.match(/(刚刚|几秒前|\d+\s*(?:秒|分钟|小时|天)前|just now|\d+\s*[smhd]\s*ago)/i);
-    return m ? m[1].trim() : '';
-  }
-
-  function syncCompactDivider(turnWrap, step) {
-    if (!turnWrap || !turnWrap.parentElement) return;
-    const timeLabel = extractCompactTimeLabel(step);
-    const labelText = timeLabel ? '上下文已压缩 · ' + timeLabel : '上下文已压缩';
-    const retryCount = countCompactRetryErrors(turnWrap);
-    const retryTitle = retryCount > 0 ? '压缩中途出现 ' + retryCount + ' 次瞬时中断，已自动重试完成' : '';
-    let divider = turnWrap.previousElementSibling;
-    let pill = null;
-    if (!divider || !divider.hasAttribute(DIVIDER_ATTR)) {
-      divider = document.createElement('div');
-      divider.className = 'ag-compact-divider';
-      divider.setAttribute(DIVIDER_ATTR, '1');
-      divider.setAttribute('data-ag-token-ui', '1');
-      pill = document.createElement('span');
-      pill.className = 'ag-compact-divider-pill';
-      pill.textContent = labelText;
-      divider.appendChild(pill);
-      turnWrap.parentElement.insertBefore(divider, turnWrap);
-    } else {
-      pill = divider.querySelector('.ag-compact-divider-pill');
-      if (pill && pill.textContent !== labelText) {
-        pill.textContent = labelText;
-      }
-    }
-    if (pill) {
-      if (retryTitle) {
-        if (pill.getAttribute('title') !== retryTitle) {
-          pill.setAttribute('title', retryTitle);
-        }
-      } else if (pill.hasAttribute('title')) {
-        pill.removeAttribute('title');
-      }
-    }
-  }
-
-  function cleanupOrphanDividers() {
-    const dividers = document.querySelectorAll('[' + DIVIDER_ATTR + '="1"]');
-    for (let i = 0; i < dividers.length; i++) {
-      const div = dividers[i];
-      const next = div.nextElementSibling;
-      if (!next || !next.hasAttribute(HIDDEN_STEP_ATTR)) {
-        div.remove();
-      }
-    }
-  }
-
-  function updateCompactButtonState(isLatestCompacted) {
-    const btns = document.querySelectorAll('[' + BTN_ATTR + '="1"]');
-    for (let i = 0; i < btns.length; i++) {
-      const btn = btns[i];
-      if (isLatestCompacted) {
-        if (btn.getAttribute('data-compacted') !== '1') {
-          btn.setAttribute('data-compacted', '1');
-        }
-        if (btn.textContent !== '已压缩') {
-          btn.textContent = '已压缩';
-        }
-        if (btn.getAttribute('aria-label') !== '本轮已压缩上下文') {
-          btn.setAttribute('aria-label', '本轮已压缩上下文');
-        }
-      } else {
-        if (btn.hasAttribute('data-compacted')) {
-          btn.removeAttribute('data-compacted');
-        }
-        if (btn.textContent !== '压缩') {
-          btn.textContent = '压缩';
-        }
-        if (btn.getAttribute('aria-label') !== '压缩上下文') {
-          btn.setAttribute('aria-label', '压缩上下文');
-        }
-      }
-    }
-  }
-
-  function hideCompactUserSteps() {
-    if (disposed) return;
-    const steps = document.querySelectorAll('[data-testid="user-input-step"]');
-    let newlyTriggeredStep = null;
-    let lastTurnWrap = null;
-
-    for (let i = 0; i < steps.length; i++) {
-      const step = steps[i];
-      const turnWrap =
-        step.closest('.flex.items-start') ||
-        (step.closest('[data-testid="user-message"]') &&
-          step.closest('[data-testid="user-message"]').parentElement);
-      if (turnWrap) {
-        lastTurnWrap = turnWrap;
-      }
-
-      const bubble = step.querySelector('[data-testid="user-message-bubble"]');
-      const content = step.querySelector('[data-testid="user-message-content"]');
-      if (!bubble || !content) continue;
-      const txt = String(content.textContent || '').trim().toLowerCase();
-      if ((txt === 'compact' || txt === '/compact') && bubble.children.length <= 1) {
-        let isNewTrigger = false;
-        if (!seenCompactSteps.has(step)) {
-          seenCompactSteps.add(step);
-          if (initialScanDone) {
-            newlyTriggeredStep = step;
-            isNewTrigger = true;
-          }
-        }
-        let nextTurn = turnWrap ? turnWrap.nextElementSibling : null;
-        while (nextTurn && nextTurn.hasAttribute(DIVIDER_ATTR)) {
-          nextTurn = nextTurn.nextElementSibling;
-        }
-        const isLatestTurn = Boolean(turnWrap && !nextTurn);
-        const stepText = String(step.textContent || '');
-        const isHistorical = /\d+\s*(分钟|小时|天)前|\d+\s*[mhd]\s*ago/i.test(stepText);
-        const isPendingCompact =
-          isLatestTurn &&
-          (Boolean(monitorTimer) || isGeneratingNow() || (isNewTrigger && !isHistorical));
-
-        if (isPendingCompact) {
-          if (turnWrap && turnWrap.hasAttribute(HIDDEN_STEP_ATTR)) {
-            turnWrap.removeAttribute(HIDDEN_STEP_ATTR);
-          }
-          if (!step.hasAttribute(HIDDEN_STEP_ATTR)) {
-            step.setAttribute(HIDDEN_STEP_ATTR, '1');
-          }
-        } else if (turnWrap && isEmptyOrCompactResponse(turnWrap)) {
-          if (!turnWrap.hasAttribute(HIDDEN_STEP_ATTR)) {
-            turnWrap.setAttribute(HIDDEN_STEP_ATTR, '1');
-          }
-          if (step.hasAttribute(HIDDEN_STEP_ATTR)) {
-            step.removeAttribute(HIDDEN_STEP_ATTR);
-          }
-          syncCompactDivider(turnWrap, step);
-        } else if (!step.hasAttribute(HIDDEN_STEP_ATTR)) {
-          step.setAttribute(HIDDEN_STEP_ATTR, '1');
-        }
-      }
-    }
-
-    cleanupOrphanDividers();
-
-    let isLatestCompacted = false;
-    if (lastTurnWrap && lastTurnWrap.hasAttribute(HIDDEN_STEP_ATTR)) {
-      let next = lastTurnWrap.nextElementSibling;
-      while (next && next.hasAttribute(DIVIDER_ATTR)) {
-        next = next.nextElementSibling;
-      }
-      isLatestCompacted = !next;
-    }
-    updateCompactButtonState(isLatestCompacted);
-
-    if (newlyTriggeredStep && !monitorTimer) {
-      const stepText = String(newlyTriggeredStep.textContent || '');
-      const isHistorical = /\d+\s*(分钟|小时|天)前|\d+\s*[mhd]\s*ago/i.test(stepText);
-      const turnWrap = newlyTriggeredStep.closest('.flex.items-start');
-      const isLatestTurn = turnWrap && !turnWrap.nextElementSibling;
-      if (!isHistorical && isLatestTurn) {
-        const box = document.querySelector('[id="antigravity.agentSidePanelInputBox"]');
-        const before = readCtxMetrics(box);
-        showToast('loading', '正在压缩上下文…', 0);
-        startCompactMonitor(box, before);
-      }
-    }
-  }
 
   function findFooterRow(box) {
     if (!box || !box.querySelector) return null;
@@ -395,299 +200,116 @@
     return directFooter || null;
   }
 
-  function ensureTooltip() {
-    if (!document.body) return null;
-    let tt = document.getElementById(TT_ID);
-    if (!tt) {
-      tt = document.createElement('div');
-      tt.id = TT_ID;
-      tt.setAttribute('data-ag-token-ui', '1');
-      tt.textContent = TT_TEXT;
-      document.body.appendChild(tt);
-    } else if (tt.textContent !== TT_TEXT) {
-      tt.textContent = TT_TEXT;
+  let ttHideTimer = 0;
+  let ttActiveBox = null;
+  let ttPinnedByClick = false;
+
+  function clearTooltipHideTimer() {
+    clearTimeout(ttHideTimer);
+    ttHideTimer = 0;
+  }
+
+  function hideTooltip(immediate) {
+    if (!immediate && ttPinnedByClick) return;
+    clearTooltipHideTimer();
+    if (!immediate) {
+      ttHideTimer = setTimeout(() => {
+        ttHideTimer = 0;
+        if (!ttPinnedByClick) hideTooltip(true);
+      }, 180);
+      return;
     }
+    ttPinnedByClick = false;
+    menuAnchor?.setAttribute('aria-expanded', 'false');
+    document.getElementById(TT_ID)?.removeAttribute('data-visible');
+    ttActiveBox = menuAnchor = null;
+  }
+
+  function onCompactMenuOutsideDown(event) {
+    if (!menuAnchor || menuAnchor.contains(event.target)) return;
+    if (document.getElementById(TT_ID)?.contains(event.target)) return;
+    hideTooltip(true);
+  }
+
+  function onCompactMenuKeyDown(event) {
+    if (!menuAnchor || event.key !== 'Escape' || event.isComposing) return;
+    const anchor = menuAnchor;
+    const returnFocus = document.getElementById(TT_ID)?.contains(document.activeElement);
+    hideTooltip(true);
+    if (returnFocus) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (anchor.isConnected) anchor.focus();
+    }
+  }
+
+  function ensureTooltip() {
+    let tt = document.getElementById(TT_ID);
+    if (tt || !document.body) return tt;
+    tt = document.createElement('div');
+    tt.id = TT_ID;
+    tt.setAttribute('role', 'group');
+    tt.setAttribute('aria-label', '压缩方式');
+    tt.setAttribute('data-mode', 'menu');
+    tt.setAttribute('data-ag-token-ui', '1');
+    tt.addEventListener('mouseenter', clearTooltipHideTimer);
+    tt.addEventListener('mouseleave', () => hideTooltip(false));
+    tt.addEventListener('focusin', clearTooltipHideTimer);
+    tt.addEventListener('focusout', ev => {
+      if (ev.relatedTarget && !tt.contains(ev.relatedTarget) && ev.relatedTarget !== menuAnchor) hideTooltip(true);
+    });
+    tt.addEventListener('keydown', ev => {
+      const prev = ['ArrowLeft', 'ArrowUp', 'Home'].includes(ev.key);
+      if (!prev && !['ArrowRight', 'ArrowDown', 'End'].includes(ev.key)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      tt.children[prev ? 0 : 1]?.focus();
+    });
+    for (const [kind, text, hint] of [
+      ['silent', '静默压缩', '只发送 /compact，不附加指令'],
+      ['memory', '防失忆压缩', COMPACT_INSTRUCTION + '（可能唤醒 AI）']
+    ]) {
+      const opt = document.createElement('button');
+      opt.type = 'button';
+      opt.className = 'ag-compact-opt-btn';
+      opt.setAttribute('data-kind', kind);
+      opt.textContent = text;
+      opt.title = hint;
+      opt.addEventListener('mousedown', ev => ev.preventDefault());
+      opt.addEventListener('click', ev => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const box = ttActiveBox;
+        const allowed = tt.getAttribute('data-visible') === '1' && menuRoute === location.pathname &&
+          menuAnchor?.isConnected && box?.contains(menuAnchor);
+        hideTooltip(true);
+        if (allowed) triggerCompactForBox(box, {appendInstruction: kind === 'memory'});
+      });
+      tt.appendChild(opt);
+    }
+    document.body.appendChild(tt);
     return tt;
   }
 
-  function showTooltip(btn, text) {
-    if (disposed || !btn || !btn.isConnected) return;
+  function showTooltip(btn, box, pin = false) {
+    if (disposed || !btn.isConnected || (!pin && ttPinnedByClick)) return;
+    onRoute();
     const tt = ensureTooltip();
     if (!tt) return;
-    const defaultText = btn.getAttribute('data-compacted') === '1' ? TT_COMPACTED_TEXT : TT_TEXT;
-    tt.textContent = text || defaultText;
     const rect = btn.getBoundingClientRect();
-    if (rect.width <= 0 && rect.height <= 0) return;
-    tt.style.left = Math.round(rect.left + rect.width / 2) + 'px';
-    tt.style.bottom = Math.max(8, Math.round(window.innerHeight - rect.top + 6)) + 'px';
+    if (rect.width <= 0 && rect.height <= 0) return hideTooltip(true);
+    clearTooltipHideTimer();
+    if (menuAnchor !== btn) menuAnchor?.setAttribute('aria-expanded', 'false');
+    menuAnchor = btn;
+    ttActiveBox = box;
+    menuRoute = location.pathname;
+    ttPinnedByClick = pin;
+    btn.setAttribute('aria-expanded', 'true');
     tt.setAttribute('data-visible', '1');
-  }
-
-  function hideTooltip() {
-    const tt = document.getElementById(TT_ID);
-    if (tt) {
-      tt.removeAttribute('data-visible');
-    }
-  }
-
-  function isGeneratingNow(box) {
-    const sel =
-      'button[data-testid="input-cancel-button"], ' +
-      'button[data-testid="cancel-button"], ' +
-      'button[data-testid="stop-button"], ' +
-      'button[aria-label*="Stop"], ' +
-      'button[aria-label*="停止"]';
-    return Boolean((box && box.querySelector(sel)) || document.querySelector(sel));
-  }
-
-  function hasLatestCompactTurnSettled() {
-    const steps = document.querySelectorAll('[data-testid="user-input-step"]');
-    if (!steps || steps.length === 0) return false;
-    const lastStep = steps[steps.length - 1];
-    const content = lastStep.querySelector('[data-testid="user-message-content"]');
-    const txt = content ? String(content.textContent || '').trim().toLowerCase() : '';
-    if (txt !== 'compact' && txt !== '/compact') return false;
-    const turnWrap =
-      lastStep.closest('.flex.items-start') ||
-      (lastStep.closest('[data-testid="user-message"]') &&
-        lastStep.closest('[data-testid="user-message"]').parentElement);
-    if (!turnWrap) return false;
-    let nextTurn = turnWrap.nextElementSibling;
-    while (nextTurn && nextTurn.hasAttribute(DIVIDER_ATTR)) {
-      nextTurn = nextTurn.nextElementSibling;
-    }
-    if (nextTurn) return false;
-    if (!isEmptyOrCompactResponse(turnWrap)) return false;
-    return Boolean(extractCompactTimeLabel(lastStep));
-  }
-
-  function startCompactMonitor(box, before) {
-    clearMonitorTimer();
-    const startAt = Date.now();
-    const maxStartWaitMs = 20000;
-    const maxRunWaitMs = 180000;
-    const settleDelayMs = 2600;
-    const fastSettleDelayMs = 900;
-    const beforeCompacted = before ? Boolean(before.compacted) : isCtxCompactedSinceLastCall(box);
-    let hasStartedGenerating = isGeneratingNow(box);
-    let finishedAt = 0;
-
-    monitorTimer = setInterval(() => {
-      if (disposed) {
-        clearMonitorTimer();
-        return;
-      }
-      hideCompactUserSteps();
-      const after = readCtxMetrics(box);
-      const nowCompacted = after ? Boolean(after.compacted) : isCtxCompactedSinceLastCall(box);
-      const elapsed = Date.now() - startAt;
-      const running = isGeneratingNow(box);
-      const turnSettled = hasLatestCompactTurnSettled();
-
-      const tokenDropped =
-        before &&
-        after &&
-        Number.isFinite(before.tokens) &&
-        Number.isFinite(after.tokens) &&
-        after.tokens < before.tokens * 0.85;
-      const pctDropped =
-        before &&
-        after &&
-        Number.isFinite(before.pct) &&
-        Number.isFinite(after.pct) &&
-        after.pct <= before.pct - 3;
-      const dropped = Boolean(tokenDropped || pctDropped);
-
-      if (running) {
-        hasStartedGenerating = true;
-        finishedAt = 0;
-        return;
-      }
-
-      if (dropped || (!beforeCompacted && nowCompacted)) {
-        clearMonitorTimer();
-        hideCompactUserSteps();
-        if (dropped && before && after) {
-          showToast('success', '上下文压缩成功（' + before.pctText + ' → ' + after.pctText + '）', 4500);
-        } else {
-          showToast('success', '上下文压缩已完成' + (after ? '（当前 ' + after.pctText + '）' : ''), 4500);
-        }
-        return;
-      }
-
-      if (hasStartedGenerating) {
-        if (!finishedAt) {
-          finishedAt = Date.now();
-        }
-        const neededWait = turnSettled ? fastSettleDelayMs : settleDelayMs;
-        if (Date.now() - finishedAt >= neededWait) {
-          clearMonitorTimer();
-          hideCompactUserSteps();
-          if (before && after && Number.isFinite(before.pct) && Number.isFinite(after.pct) && after.pct >= before.pct && !nowCompacted) {
-            showToast('success', '上下文压缩已完成（Ctx 指标将在下轮对话刷新）', 4500);
-          } else {
-            showToast('success', '上下文压缩已完成' + (after ? '（当前 ' + after.pctText + '）' : ''), 4500);
-          }
-          return;
-        }
-      } else if (elapsed >= 1200 && turnSettled) {
-        clearMonitorTimer();
-        hideCompactUserSteps();
-        showToast('success', '上下文压缩已完成' + (after ? '（当前 ' + after.pctText + '）' : ''), 4500);
-        return;
-      }
-
-      const timeoutLimit = hasStartedGenerating ? maxRunWaitMs : maxStartWaitMs;
-      if (elapsed >= timeoutLimit) {
-        clearMonitorTimer();
-        hideCompactUserSteps();
-        const suffix = after ? '（当前 ' + after.pctText + '）' : '';
-        if (turnSettled || (!before && after)) {
-          showToast('success', '压缩指令已执行' + suffix, 4500);
-        } else if (hasStartedGenerating) {
-          showToast('warn', '压缩运行超时' + suffix, 5000);
-        } else {
-          showToast('warn', '压缩未启动或已超时' + suffix, 5000);
-        }
-      }
-    }, 400);
-  }
-
-  function triggerCompactForBox(box) {
-    if (!box) return;
-    clearStepTimers();
-    clearMonitorTimer();
-    const editor = box.querySelector('[data-lexical-editor="true"], [contenteditable="true"], textarea');
-    if (!editor) {
-      showToast('error', '压缩触发失败：未找到输入框', 4000);
-      return;
-    }
-
-    const before = readCtxMetrics(box);
-
-    editor.focus();
-
-    // 1. 先清空输入框内已有文本，防止多次点击拼接成 /compact/compact
-    try {
-      document.execCommand('selectAll', false, null);
-      document.execCommand('delete', false, null);
-    } catch (e) {}
-
-    // 2. 插入 /compact 唤起 Lexical 斜杠补全菜单 ([data-mention-menu])
-    try {
-      document.execCommand('insertText', false, '/compact');
-    } catch (e) {}
-
-    function findSendButton() {
-      return box.querySelector(
-        'button[data-testid="send-button"]:not([disabled]), ' +
-        'button[data-testid="input-send-button"]:not([disabled]), ' +
-        'button[data-testid*="send"]:not([disabled]):not(.ag-compact-ctx-btn), ' +
-        'button[aria-label*="发送"]:not([disabled]), ' +
-        'button[aria-label*="Send"]:not([disabled]), ' +
-        '.agy-send-button:not([disabled])'
-      );
-    }
-
-    function clickSendAndMonitor() {
-      const sendBtn = findSendButton();
-      if (sendBtn) {
-        sendBtn.click();
-        showToast('loading', '正在压缩上下文…', 0);
-        startCompactMonitor(box, before);
-        return true;
-      }
-      return false;
-    }
-
-    function dispatchSendWithRetry(tryCount) {
-      if (disposed) return;
-      if (clickSendAndMonitor()) return;
-      if (tryCount < 15) {
-        const tRetry = setTimeout(() => dispatchSendWithRetry(tryCount + 1), 45);
-        stepTimers.push(tRetry);
-        return;
-      }
-      // 兜底：尝试直接触发 Enter 提交
-      try {
-        editor.focus();
-        editor.dispatchEvent(new KeyboardEvent('keydown', {
-          key: 'Enter',
-          code: 'Enter',
-          keyCode: 13,
-          which: 13,
-          bubbles: true,
-          cancelable: true
-        }));
-        showToast('loading', '正在压缩上下文…', 0);
-        startCompactMonitor(box, before);
-      } catch (e) {
-        showToast('error', '压缩触发失败：未找到可用发送按钮', 4000);
-      }
-    }
-
-    function findCompactPill() {
-      return box.querySelector(
-        '[data-uri="slashCommand:compact"], [data-beautiful-mention="/compact"], [data-uri*="compact"]'
-      );
-    }
-
-    function waitPillAndSend(tryCount) {
-      if (disposed) return;
-      if (findCompactPill()) {
-        dispatchSendWithRetry(0);
-        return;
-      }
-      if (tryCount < 12) {
-        const tPill = setTimeout(() => waitPillAndSend(tryCount + 1), 45);
-        stepTimers.push(tPill);
-      } else {
-        showToast('error', '压缩触发失败：未生成 /compact 胶囊', 4000);
-      }
-    }
-
-    // 3. 轮询等待斜杠菜单渲染并点击内层 [data-testid="menu-option-label"]（触发 React onClickCapture 转换为胶囊节点）
-    let attempts = 0;
-    function pollAndSelectOption() {
-      if (disposed) return;
-      attempts++;
-
-      // 如果已经转换成 /compact 胶囊节点，直接重试点击发送
-      if (findCompactPill()) {
-        dispatchSendWithRetry(0);
-        return;
-      }
-
-      const labels = document.querySelectorAll(
-        '[data-mention-menu] [data-testid="menu-option-label"], #typeahead-menu [data-testid="menu-option-label"], [role="listbox"] [data-testid="menu-option-label"]'
-      );
-      let targetLabel = null;
-      for (let i = 0; i < labels.length; i++) {
-        const txt = String(labels[i].textContent || '').trim().toLowerCase();
-        if (txt === 'compact' || txt === '/compact') {
-          targetLabel = labels[i];
-          break;
-        }
-      }
-
-      if (targetLabel) {
-        // 点击内层节点以触发 React 选中并转为胶囊
-        targetLabel.click();
-        const tSend = setTimeout(() => waitPillAndSend(0), 60);
-        stepTimers.push(tSend);
-        return;
-      }
-
-      if (attempts < 18) {
-        const tNext = setTimeout(pollAndSelectOption, 35);
-        stepTimers.push(tNext);
-      } else {
-        showToast('error', '压缩触发失败：未找到 /compact 选项', 4000);
-      }
-    }
-
-    const t0 = setTimeout(pollAndSelectOption, 40);
-    stepTimers.push(t0);
+    const inset = Math.ceil(tt.offsetWidth / 2) + 8;
+    tt.style.left = Math.max(inset, Math.min(window.innerWidth - inset, Math.round(rect.left + rect.width / 2))) + 'px';
+    tt.style.bottom = Math.max(8, Math.round(window.innerHeight - rect.top + 6)) + 'px';
+    return tt;
   }
 
   function createCompactButton(box) {
@@ -696,131 +318,423 @@
     btn.className = 'ag-compact-ctx-btn';
     btn.setAttribute(BTN_ATTR, '1');
     btn.setAttribute('data-ag-token-ui', '1');
-    btn.setAttribute('aria-label', '压缩上下文');
+    btn.setAttribute('aria-label', '压缩上下文，选择压缩方式');
+    btn.setAttribute('aria-controls', TT_ID);
+    btn.setAttribute('aria-expanded', 'false');
     btn.textContent = '压缩';
-
-    btn.addEventListener('mouseenter', () => showTooltip(btn));
-    btn.addEventListener('mouseleave', hideTooltip);
-    btn.addEventListener('blur', hideTooltip);
-    btn.addEventListener('mousedown', (ev) => {
-      ev.preventDefault();
-      hideTooltip();
-    });
-    btn.addEventListener('click', (ev) => {
+    btn.addEventListener('keydown', ev => {
+      if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
       ev.preventDefault();
       ev.stopPropagation();
-      hideTooltip();
-      triggerCompactForBox(box);
+      showTooltip(btn, box, true)?.children[ev.key === 'ArrowUp' ? 1 : 0]?.focus();
     });
-
+    btn.addEventListener('mouseenter', () => showTooltip(btn, box));
+    btn.addEventListener('mouseleave', () => hideTooltip(false));
+    btn.addEventListener('blur', () => hideTooltip(false));
+    btn.addEventListener('mousedown', ev => ev.preventDefault());
+    btn.addEventListener('click', ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ttPinnedByClick && menuAnchor === btn) return hideTooltip(true);
+      const tt = showTooltip(btn, box, true);
+      if (ev.detail === 0) tt?.children[0]?.focus();
+    });
+    buttons.add(btn);
     return btn;
   }
 
-  function syncCompactButtons() {
-    if (disposed) return;
-    const boxes = document.querySelectorAll('[id="antigravity.agentSidePanelInputBox"]');
-    let mountedNew = false;
-    for (let i = 0; i < boxes.length; i++) {
-      const box = boxes[i];
-      const footerRow = findFooterRow(box);
-      if (!footerRow || footerRow.children.length < 2) continue;
-      const rightGroup = footerRow.children[1];
-      if (!rightGroup) continue;
+  function latestStep() {
+    const steps = document.querySelectorAll(STEP);
+    return steps[steps.length - 1] || null;
+  }
 
-      let btn = rightGroup.querySelector('[' + BTN_ATTR + '="1"]');
-      if (!btn) {
-        btn = createCompactButton(box);
-        rightGroup.insertBefore(btn, rightGroup.firstChild);
-        mountedNew = true;
-      } else if (rightGroup.firstElementChild !== btn) {
-        rightGroup.insertBefore(btn, rightGroup.firstChild);
+  function compactTurn(step, expected) {
+    const body = step?.querySelector('[data-testid="user-message-content"]');
+    if (!body) return null;
+    const txt = normalize(body.textContent);
+    const match = txt.match(/^\/?compact(?:\s+(.*))?$/i);
+    if (!match && !body.querySelector(PILL)) return null;
+    if ((match ? match[1] || '' : txt) !== expected) return null;
+    return step.closest('.flex.items-start') || step.closest('[data-testid="user-message"]')?.parentElement;
+  }
+
+  function isCompactBubbleActive(turn) {
+    if (!turn?.isConnected) return false;
+    const busyText = /\bCompacting\b|正在压缩|正在处理/i;
+    function busy(node) {
+      if (!node || node.hasAttribute('data-ag-token-ui') || node.hasAttribute(DIVIDER_ATTR) ||
+          node.closest('[hidden], [aria-hidden="true"]')) return false;
+      // 在同轮里排除用户指令和输入框，避免其正文包含状态词时阻塞。
+      if (node.matches(STEP) || node.matches(BOX)) return false;
+      if (node.querySelector(STEP)) return Array.from(node.children).some(busy);
+      return busyText.test(node.innerText || node.textContent || '');
+    }
+    if (busy(turn)) return true;
+    let next = turn.nextElementSibling;
+    for (let i = 0; next && i < 3; i++, next = next.nextElementSibling) {
+      if (next.matches(STEP) || next.querySelector(STEP) || next.matches(BOX) || next.querySelector(BOX)) break;
+      if (busy(next)) return true;
+    }
+    return false;
+  }
+
+  function hasFailure(turn) {
+    const resp = turn?.querySelector('[data-testid="agent-response"]');
+    if (!resp) return false;
+    if (resp.querySelector('[role="alert"], [data-testid*="error"], [data-testid*="retry"]')) return true;
+    if (Array.from(resp.querySelectorAll('button')).some(b => /^(重试|再试一次|Retry|Try again)$/i.test(normalize(b.textContent)))) return true;
+    return /(?:Error\s*ID\s*[:：]|terminated due to error|cancel[l]?ed|aborted|已取消|已停止|已终止|压缩失败|请求失败|网络错误|请求超时)/i.test(resp.textContent);
+  }
+
+  function usage(box) {
+    const selector = 'button[data-testid="context-usage-indicator"]';
+    const indicator = unique(box, selector) || (unique(document, BOX) === box ? unique(document, selector) : null);
+    const aria = indicator?.getAttribute('aria-label') || '';
+    const pct = aria.match(/(\d+(?:\.\d+)?)%/);
+    if (!aria || !/\d\s*%|已压缩|\bcompacted\b/i.test(aria)) return null;
+    return {
+      pct: pct ? Number(pct[1]) : NaN,
+      marked: /已压缩|\bcompacted\b/i.test(aria) && !/未压缩|not\s+compacted/i.test(aria)
+    };
+  }
+
+  function markConfirmed(op) {
+    const { step, turn, box, suffix } = op;
+    if (!step?.isConnected || !turn?.parentElement || hasFailure(turn)) return;
+    const divider = document.createElement('div');
+    divider.className = 'ag-compact-divider';
+    divider.setAttribute(DIVIDER_ATTR, '1');
+    divider.setAttribute('data-ag-token-ui', '1');
+    const pill = document.createElement('span');
+    pill.className = 'ag-compact-divider-pill';
+    const time = extractCompactTimeLabel(step);
+    pill.textContent = '上下文已压缩' + (time ? ' · ' + time : '');
+    divider.appendChild(pill);
+    turn.parentElement.insertBefore(divider, turn);
+    // 只折叠已确认的纯命令。带补充指令的原文和所有回复仍可阅读。
+    if (!suffix) step.setAttribute('data-ag-compact-hidden', '1');
+    confirmations.set(step, { divider, turn, box, suffix });
+    syncConfirmed();
+  }
+
+  function syncConfirmed(reset = false) {
+    for (const [step, item] of confirmations) {
+      if (reset || !step.isConnected || !item.divider.isConnected || item.divider.nextElementSibling !== item.turn ||
+          compactTurn(step, item.suffix) !== item.turn || hasFailure(item.turn)) {
+        item.divider.remove();
+        step.removeAttribute('data-ag-compact-hidden');
+        confirmations.delete(step);
       }
     }
-    if (mountedNew && typeof ctx !== 'undefined' && ctx && typeof ctx.ensureMetricsPill === 'function') {
-      try {
-        ctx.ensureMetricsPill(true);
-      } catch (e) {}
+    const latest = confirmations.size ? confirmations.get(latestStep()) : null;
+    for (const btn of buttons) {
+      const confirmed = !!latest && latest.box.contains(btn);
+      if (confirmed === btn.hasAttribute('data-compacted')) continue;
+      if (confirmed) btn.setAttribute('data-compacted', '1');
+      else btn.removeAttribute('data-compacted');
+      btn.textContent = confirmed ? '已压缩' : '压缩';
+      btn.setAttribute('aria-label', (confirmed ? '本轮已压缩，可再次压缩' : '压缩上下文') + '，选择压缩方式');
     }
   }
 
-  function scheduleSync() {
-    if (disposed || rafId) return;
-    rafId = requestAnimationFrame(() => {
-      rafId = 0;
-      syncCompactButtons();
-      hideCompactUserSteps();
+  function stopMonitor() {
+    if (monitor) clearInterval(monitor.timer);
+    monitor = null;
+  }
+
+  function startMonitor(box, suffix) {
+    stopMonitor();
+    const op = monitor = {
+      box, suffix, route: location.pathname, before: usage(box), previous: latestStep(),
+      start: Date.now(), running: false, stopped: null, stable: null, step: null, timer: null
+    };
+    function end(state, text) {
+      stopMonitor();
+      if (state === 'success') markConfirmed(op);
+      if (state) notify(box, state, text);
+    }
+    op.timer = setInterval(() => {
+      if (op !== monitor) return;
+      if (disposed || op.route !== location.pathname || !box.isConnected) return end();
+      const now = Date.now();
+      const step = latestStep();
+      if (op.step && step !== op.step) return end();
+      if (step && step !== op.previous) {
+        const turn = compactTurn(step, suffix);
+        if (!turn) return end();
+        op.step = step;
+        op.turn = turn;
+      }
+      if (hasFailure(op.turn)) return end('warn', '压缩中断，请查看原消息');
+      const running = generating(box) || isCompactBubbleActive(op.turn);
+      if (running) op.running = true;
+      if (now - op.start >= (op.running ? 180000 : 20000)) {
+        return end('warn', '压缩等待超时，未确认完成');
+      }
+      if (running) {
+        op.stopped = op.stable = null;
+        return;
+      }
+      if (op.running) op.stopped ??= now;
+      // 按钮消失、空响应和超时均不代表压缩成功。
+      const after = usage(box);
+      const changed = op.before && after && ((!op.before.marked && after.marked) ||
+        (op.before.pct <= 100 && after.pct >= 0 && after.pct <= op.before.pct - 3));
+      if (op.turn && changed) {
+        op.stable ??= now;
+        if (now - op.stable >= 1200) return end('success', '上下文压缩已完成');
+      } else {
+        op.stable = null;
+      }
+      if (op.stopped != null && now - op.stopped >= 5000) return end('warn', '暂未确认压缩结果，请查看上下文状态');
+    }, 400);
+  }
+
+  function extractCompactTimeLabel(step) {
+    if (!step) return '';
+    const txt = String(step.textContent || '');
+    const m = txt.match(/(刚刚|几秒前|\d+\s*(?:秒|分钟|小时|天)前|just now|\d+\s*[smhd]\s*ago)/i);
+    return m ? m[1].trim() : '';
+  }
+
+
+  function cancelActive(message) {
+    if (!active) return;
+    const op = active;
+    active = null;
+    clearTimeout(op.timer);
+    if (bridge.owner === 'compact') bridge.owner = null;
+    if (message && op.route === location.pathname) notify(op.box, 'warn', message);
+  }
+
+  function commandReady(editor, suffix) {
+    const pills = editor.querySelectorAll(PILL);
+    if (pills.length !== 1) return false;
+    // 仅接受一个精确的命令节点，且节点之外只能存在预期后缀。
+    const snapshot = editor.cloneNode(true);
+    const pill = snapshot.querySelector(PILL);
+    if (!pill) return false;
+    pill.remove();
+    return !snapshot.querySelector('[data-uri], [data-beautiful-mention], [contenteditable="false"]') &&
+      normalize(snapshot.textContent) === suffix;
+  }
+
+  function triggerCompactForBox(box, opts) {
+    if (disposed || !box || !visible(box)) return;
+    onRoute();
+    if (active || bridge.owner || monitor) return notify(box, 'warn', '请等待当前操作结束');
+    const editor = currentEditor(box);
+    if (!editor) return notify(box, 'error', '未找到唯一可用的输入框');
+    if (generating(box) || composing.has(editor)) return notify(box, 'warn', '请先结束输入或等待生成完成');
+    if (readText(editor) || hasPending(box, editor) || editor.querySelector('[data-uri], [data-beautiful-mention], [contenteditable="false"]')) {
+      return notify(box, 'warn', '已有草稿、引用或附件，已保留原内容');
+    }
+    if (editor.tagName === 'TEXTAREA') return notify(box, 'warn', '此输入框不支持命令胶囊，请手动输入 /compact');
+    const suffix = opts?.appendInstruction ? COMPACT_INSTRUCTION : '';
+    const op = active = { box, editor, route: location.pathname, timer: 0 };
+    bridge.owner = 'compact';
+
+    function valid() {
+      return !disposed && active === op && bridge.owner === 'compact' &&
+        location.pathname === op.route && visible(box) && currentEditor(box) === editor &&
+        !composing.has(editor) && !generating(box) && !hasPending(box, editor);
+    }
+    function abort(reason = '输入框状态已变化，已取消自动发送') {
+      if (active === op) cancelActive(reason);
+    }
+    function run(fn) {
+      if (active !== op) return;
+      try {
+        if (!valid()) return abort();
+        fn();
+      } catch {
+        stopMonitor();
+        abort('压缩操作未完成，请检查输入框');
+      }
+    }
+    function later(ms, fn) {
+      if (active === op) op.timer = setTimeout(() => run(fn), ms);
+    }
+    function send(attempt = 0) {
+      if (!valid() || !commandReady(editor, suffix)) return abort();
+      const btn = unique(box, SEND);
+      if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') {
+        if (attempt >= 15) return abort('发送按钮不可用，请检查后手动发送');
+        return later(45, () => send(attempt + 1));
+      }
+      if (!valid() || !commandReady(editor, suffix)) return abort();
+      startMonitor(box, suffix);
+      // 在宿主同步分发 click 的整个周期内持有发送权。
+      btn.click();
+      if (active === op) cancelActive();
+    }
+    function waitPill(attempt = 0, chosen = false) {
+      if (editor.querySelector(PILL)) {
+        if (!commandReady(editor, '')) return abort();
+        if (!suffix) return send();
+        editor.focus();
+        if (!valid() || !commandReady(editor, '') || !editor.contains(document.activeElement)) return abort();
+        const sel = window.getSelection();
+        const range = document.createRange();
+        range.selectNodeContents(editor);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.execCommand('insertText', false, ' ' + suffix);
+        return later(40, send);
+      }
+      if (readText(editor) !== '/compact' || !editor.contains(document.activeElement) ||
+          editor.querySelector('[data-uri], [data-beautiful-mention], [contenteditable="false"]')) return abort();
+      if (attempt >= 18) return abort('未识别到压缩命令，请检查输入框');
+      if (!chosen) {
+        const labels = Array.from(document.querySelectorAll(
+          '[data-mention-menu] [data-testid="menu-option-label"], #typeahead-menu [data-testid="menu-option-label"]'
+        )).filter(el => visible(el) && /^\/?compact$/i.test(normalize(el.textContent)) &&
+          (!el.closest(BOX) || el.closest(BOX) === box));
+        if (labels.length === 1 && unique(document, BOX) === box) {
+          labels[0].click();
+          return later(60, () => waitPill(0, true));
+        }
+      }
+      later(40, () => waitPill(attempt + 1, chosen));
+    }
+    run(() => {
+      editor.focus();
+      if (!valid() || !editor.contains(document.activeElement) || readText(editor)) return abort();
+      document.execCommand('insertText', false, '/compact');
+      later(40, waitPill);
     });
   }
 
-  syncCompactButtons();
-  hideCompactUserSteps();
-  initialScanDone = true;
-
-  const observer =
-    typeof MutationObserver !== 'undefined' && document.body
-      ? new MutationObserver((mutations) => {
-          for (let i = 0; i < mutations.length; i++) {
-            const m = mutations[i];
-            if (m.type !== 'childList') continue;
-            const t = m.target;
-            if (
-              t instanceof Element &&
-              (t.hasAttribute(BTN_ATTR) ||
-                t.hasAttribute(DIVIDER_ATTR) ||
-                t.closest('[' + DIVIDER_ATTR + '="1"]') ||
-                t.id === TT_ID ||
-                t.id === TOAST_ID ||
-                t.closest('#' + TOAST_ID) ||
-                t.hasAttribute('data-ag-metrics-pill'))
-            ) {
-              continue;
-            }
-            scheduleSync();
-            break;
-          }
-        })
-      : null;
-
-  if (observer && document.body) {
-    observer.observe(document.body, { childList: true, subtree: true });
-  }
-
-  function onWindowResize() {
-    const toast = document.getElementById(TOAST_ID);
-    if (toast && toast.getAttribute('data-visible') === '1') {
-      positionToast(toast);
+  function userIntent(event) {
+    if (disposed) return;
+    // 常规打字无需查询文档或触发布局测量。
+    if (!active && event.type === 'keydown' && event.key !== 'Enter') return;
+    if (!active && (event.type === 'paste' || event.type === 'drop')) return;
+    const target = event.target;
+    const box = target?.closest?.(BOX);
+    if (!box) return;
+    if (!active && event.type === 'click' && !target.closest(SEND + ', ' + STOP)) return;
+    const editor = currentEditor(box);
+    if (event.type === 'compositionend') {
+      if (editor) composing.delete(editor);
+      return;
+    }
+    if (event.type === 'compositionstart' && editor) composing.add(editor);
+    if (active && event.isTrusted && (event.type !== 'click' || target.closest(SEND + ', ' + STOP))) {
+      cancelActive();
+    }
+    if (event.type === 'click' && target.closest(STOP)) {
+      stopMonitor();
+      return;
+    }
+    if (bridge.owner || monitor || !editor || composing.has(editor) || event.isComposing || event.shiftKey ||
+        event.altKey || event.ctrlKey || event.metaKey) return;
+    const enter = event.type === 'keydown' && event.key === 'Enter' && editor.contains(target);
+    if (!enter && !(event.type === 'click' && target.closest(SEND))) return;
+    const text = readText(editor);
+    const manual = text.match(/^\/compact(?:\s+(.*))?$/i);
+    if (manual || editor.querySelector(PILL)) {
+      startMonitor(box, manual ? manual[1] || '' : text.replace(/^compact\b/i, '').trim());
     }
   }
 
-  window.addEventListener('resize', onWindowResize);
 
-  function cleanupAll() {
+  function onRoute() {
+    if (disposed || location.pathname === route) return;
+    route = location.pathname;
+    cancelActive();
+    stopMonitor();
+    hideToast();
+    hideTooltip(true);
+    toastBox = ttActiveBox = menuAnchor = null;
+    syncConfirmed(true);
+  }
+
+  function syncButtons() {
+    syncTimer = 0;
+    if (disposed) return;
+    onRoute();
+    for (const btn of buttons) if (!btn.isConnected) buttons.delete(btn);
+    if (menuAnchor && !menuAnchor.isConnected) {
+      hideTooltip(true);
+      menuAnchor = ttActiveBox = null;
+    }
+    for (const box of document.querySelectorAll(BOX)) {
+      const right = findFooterRow(box)?.children[1];
+      if (!right || right.querySelector('[' + BTN_ATTR + '="1"]')) continue;
+      const fold = right.querySelector('[data-ag-paste-fold-btn="1"]');
+      const anchor = fold && fold.parentElement === right ? fold.nextSibling : right.firstChild;
+      right.insertBefore(createCompactButton(box), anchor);
+    }
+    syncConfirmed();
+  }
+
+  function onResize() {
+    if (toastOriginPath) positionToast();
+    if (menuAnchor && ttPinnedByClick) showTooltip(menuAnchor, ttActiveBox, true);
+    else hideTooltip(true);
+  }
+
+  const observer = typeof MutationObserver === 'function' ? new MutationObserver(changes => {
+    if (disposed || syncTimer) return;
+    for (const change of changes) {
+      const el = change.target;
+      if (el.closest?.(EDITOR + ', [' + BTN_ATTR + '], #' + TT_ID + ', #' + TOAST_ID + ', [' + DIVIDER_ATTR + ']')) continue;
+      if (location.pathname === route && !confirmations.size && !el.closest?.(BOX) &&
+          !Array.from(change.removedNodes).some(n => n.matches?.(BOX) || n.querySelector?.(BOX)) &&
+          !Array.from(change.addedNodes).some(n => n.matches?.(BOX) || n.querySelector?.(BOX))) continue;
+      syncTimer = setTimeout(syncButtons, 90);
+      break;
+    }
+  }) : null;
+  const outsideEvents = ['pointerdown', 'mousedown', 'click'];
+  const events = ['compositionstart', 'compositionend', 'keydown', 'click', 'paste', 'drop'];
+  function cleanup() {
     if (disposed) return;
     disposed = true;
-    window.removeEventListener('resize', onWindowResize);
-    if (observer) observer.disconnect();
-    if (rafId) cancelAnimationFrame(rafId);
-    clearStepTimers();
-    clearMonitorTimer();
-    if (toastHideTimer) {
-      clearTimeout(toastHideTimer);
-      toastHideTimer = 0;
-    }
-    hideTooltip();
-    const tt = document.getElementById(TT_ID);
-    if (tt) tt.remove();
-    const toast = document.getElementById(TOAST_ID);
-    if (toast) toast.remove();
-    document.querySelectorAll('[' + DIVIDER_ATTR + '="1"]').forEach((el) => el.remove());
-    document.querySelectorAll('[' + HIDDEN_STEP_ATTR + '="1"]').forEach((el) => {
-      el.removeAttribute(HIDDEN_STEP_ATTR);
-    });
-    document.querySelectorAll('[' + BTN_ATTR + '="1"]').forEach((el) => el.remove());
+    observer?.disconnect();
+    for (const type of events) document.removeEventListener(type, userIntent, true);
+    for (const type of outsideEvents) document.removeEventListener(type, onCompactMenuOutsideDown, true);
+    document.removeEventListener('keydown', onCompactMenuKeyDown, true);
+    window.removeEventListener('resize', onResize);
+    window.removeEventListener('popstate', onRoute);
+    window.navigation?.removeEventListener('currententrychange', onRoute);
+    clearTimeout(syncTimer);
+    cancelActive();
+    stopMonitor();
+    clearTooltipHideTimer();
+    hideToast();
+    syncConfirmed(true);
+    for (const btn of buttons) btn.remove();
+    buttons.clear();
+    document.getElementById(TT_ID)?.remove();
+    document.getElementById(TOAST_ID)?.remove();
+    toastBox = ttActiveBox = menuAnchor = null;
+    if (window.__ag_compact_btn_cleanup === cleanup) delete window.__ag_compact_btn_cleanup;
   }
 
-  window.__ag_user_custom_cleanup = cleanupAll;
-
-  if (typeof ctx !== 'undefined' && ctx && typeof ctx.onCleanup === 'function') {
-    ctx.onCleanup(cleanupAll);
+  window.__ag_compact_btn_cleanup = cleanup;
+  try {
+    syncButtons();
+    observer?.observe(document.body || document.documentElement, { childList: true, subtree: true });
+    for (const type of events) document.addEventListener(type, userIntent, true);
+    for (const type of outsideEvents) document.addEventListener(type, onCompactMenuOutsideDown, true);
+    document.addEventListener('keydown', onCompactMenuKeyDown, true);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('popstate', onRoute);
+    window.navigation?.addEventListener('currententrychange', onRoute);
+    if (typeof ctx !== 'undefined' && ctx && typeof ctx.onCleanup === 'function') ctx.onCleanup(cleanup);
+  } catch (error) {
+    cleanup();
+    throw error;
   }
 })();
+
+    })(scoped);
+    fn=window[cleanup];
+    if(typeof fn!=='function')throw Error('Plugin failed to mount: '+id);
+    window[cleanup]=dispose;
+    if(owner==='theme')host.onCleanup(dispose);
+  }catch(e){dispose();throw e}
+})(typeof ctx==='object'&&ctx?ctx:null);

@@ -1,8 +1,8 @@
 {
   "name": "agy-compact-button",
   "displayName": "一键压缩 · Compact Button",
-  "version": "2.0.1",
-  "description": "独立的 Antigravity 一键压缩上下文插件——底栏挂载圆环「压缩」按钮，自动触发 /compact 并替换为居中分割线，内置 CDP 自动注入守护，零依赖 theme-patch。",
+  "version": "2.1.0",
+  "description": "单击压缩按钮锁定或收起菜单，点外部或按 Esc 关闭。选择静默压缩或防失忆压缩后才执行。有草稿、引用或附件时不提交。请以宿主实际反馈为准",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "检查 agy-compact-button 一键压缩注入状态",
