@@ -62,7 +62,14 @@
   let active = null;
   let monitor = null;
   let syncTimer = 0;
-  let route = location.pathname;
+  function routeKey() {
+    try {
+      const sp = new URLSearchParams(location.search || '');
+      const f = sp.get('focused') || sp.get('cascadeId') || '';
+      return location.pathname + (f ? '|' + f.toLowerCase() : '');
+    } catch { return location.pathname; }
+  }
+  let route = routeKey();
   let menuAnchor = null;
   let menuRoute = route;
 
@@ -94,8 +101,12 @@
       editor.querySelector('img, video, audio, [data-attachment-id]'));
   }
 
+  function paneRoot(box) {
+    return box?.closest?.('[data-testid="side-question-tab-content"], [data-media-drop-scope="subpane"], [data-testid="conversation-view"]') || document;
+  }
   function generating(box) {
-    return Array.from(box.querySelectorAll(STOP)).some(visible) || Array.from(document.querySelectorAll(STOP)).some(visible);
+    const scope = paneRoot(box);
+    return Array.from(box.querySelectorAll(STOP)).some(visible) || Array.from(scope.querySelectorAll(STOP)).some(visible);
   }
 
   function notify(box, state, text) {
@@ -126,7 +137,8 @@
   function positionToast(toast) {
     const el = toast || document.getElementById(TOAST_ID);
     if (!el) return;
-    const anchor = toastBox?.querySelector('.surface-composer-card') || toastBox;
+    const liveBox = toastBox && toastBox.isConnected ? toastBox : document.querySelector(BOX);
+    const anchor = liveBox?.querySelector('.surface-composer-card') || liveBox;
     if (anchor) {
       const rect = anchor.getBoundingClientRect();
       if (rect.width > 0 && rect.top > 0) {
@@ -143,12 +155,44 @@
   }
 
   let toastOriginPath = '';
+  let toastPosRaf = 0;
+  let toastRo = null;
+
+  function stopToastTrack() {
+    if (toastPosRaf) { cancelAnimationFrame(toastPosRaf); toastPosRaf = 0; }
+    if (toastRo) { try { toastRo.disconnect(); } catch {} toastRo = null; }
+  }
+
+  function startToastTrack(toast) {
+    stopToastTrack();
+    if (disposed || !toast) return;
+    if (typeof ResizeObserver === 'function') {
+      toastRo = new ResizeObserver(() => {
+        const el = document.getElementById(TOAST_ID);
+        if (!el || el.getAttribute('data-visible') !== '1') return stopToastTrack();
+        positionToast(el);
+      });
+      const conv = document.querySelector('[data-testid="conversation-view"]');
+      if (conv) try { toastRo.observe(conv); } catch {}
+      if (toastBox && toastBox.isConnected) try { toastRo.observe(toastBox); } catch {}
+    }
+    const tick = () => {
+      toastPosRaf = 0;
+      const el = document.getElementById(TOAST_ID);
+      if (disposed || !el || el.getAttribute('data-visible') !== '1') return stopToastTrack();
+      if (toastOriginPath && routeKey() !== toastOriginPath) return hideToast();
+      positionToast(el);
+      toastPosRaf = requestAnimationFrame(tick);
+    };
+    toastPosRaf = requestAnimationFrame(tick);
+  }
 
   function hideToast() {
     if (toastHideTimer) {
       clearTimeout(toastHideTimer);
       toastHideTimer = 0;
     }
+    stopToastTrack();
     const el = document.getElementById(TOAST_ID);
     if (el) el.removeAttribute('data-visible');
     toastOriginPath = '';
@@ -162,18 +206,17 @@
       clearTimeout(toastHideTimer);
       toastHideTimer = 0;
     }
-    toastOriginPath = String(location.pathname || '');
+    toastOriginPath = routeKey();
     toast.setAttribute('data-state', state || 'info');
     const label = toast.querySelector('.ag-toast-text');
     if (label) label.textContent = message;
-    positionToast(toast);
     toast.setAttribute('data-visible', '1');
+    positionToast(toast);
+    startToastTrack(toast);
     if (durationMs && durationMs > 0) {
       toastHideTimer = setTimeout(() => {
         toastHideTimer = 0;
-        const el = document.getElementById(TOAST_ID);
-        if (el) el.removeAttribute('data-visible');
-        toastOriginPath = '';
+        hideToast();
       }, durationMs);
     }
   }
@@ -445,7 +488,7 @@
   function startMonitor(box, suffix) {
     stopMonitor();
     const op = monitor = {
-      box, suffix, route: location.pathname, before: usage(box), previous: latestStep(),
+      box, suffix, route: routeKey(), before: usage(box), previous: latestStep(),
       start: Date.now(), running: false, stopped: null, stable: null, step: null, timer: null
     };
     function end(state, text) {
@@ -455,7 +498,7 @@
     }
     op.timer = setInterval(() => {
       if (op !== monitor) return;
-      if (disposed || op.route !== location.pathname || !box.isConnected) return end();
+      if (disposed || op.route !== routeKey() || !box.isConnected) return end();
       const now = Date.now();
       const step = latestStep();
       if (op.step && step !== op.step) return end();
@@ -480,9 +523,10 @@
       const after = usage(box);
       const changed = op.before && after && ((!op.before.marked && after.marked) ||
         (op.before.pct <= 100 && after.pct >= 0 && after.pct <= op.before.pct - 3));
-      if (op.turn && changed) {
+      const recompactSettled = Boolean(op.before?.marked && op.turn && op.stopped != null && now - op.stopped >= 1800);
+      if (op.turn && (changed || recompactSettled)) {
         op.stable ??= now;
-        if (now - op.stable >= 1200) return end('success', '上下文压缩已完成');
+        if (now - op.stable >= 1200 || recompactSettled) return end('success', '上下文压缩已完成');
       } else {
         op.stable = null;
       }
@@ -504,7 +548,7 @@
     active = null;
     clearTimeout(op.timer);
     if (bridge.owner === 'compact') bridge.owner = null;
-    if (message && op.route === location.pathname) notify(op.box, 'warn', message);
+    if (message && op.route === routeKey()) notify(op.box, 'warn', message);
   }
 
   function commandReady(editor, suffix) {
@@ -531,12 +575,12 @@
     }
     if (editor.tagName === 'TEXTAREA') return notify(box, 'warn', '此输入框不支持命令胶囊，请手动输入 /compact');
     const suffix = opts?.appendInstruction ? COMPACT_INSTRUCTION : '';
-    const op = active = { box, editor, route: location.pathname, timer: 0 };
+    const op = active = { box, editor, route: routeKey(), timer: 0 };
     bridge.owner = 'compact';
 
     function valid() {
       return !disposed && active === op && bridge.owner === 'compact' &&
-        location.pathname === op.route && visible(box) && currentEditor(box) === editor &&
+        routeKey() === op.route && visible(box) && currentEditor(box) === editor &&
         !composing.has(editor) && !generating(box) && !hasPending(box, editor);
     }
     function abort(reason = '输入框状态已变化，已取消自动发送') {
@@ -556,7 +600,11 @@
       if (active === op) op.timer = setTimeout(() => run(fn), ms);
     }
     function send(attempt = 0) {
-      if (!valid() || !commandReady(editor, suffix)) return abort();
+      if (!valid()) return abort();
+      if (!commandReady(editor, suffix)) {
+        if (attempt < 6) return later(45, () => send(attempt + 1));
+        return abort();
+      }
       const btn = unique(box, SEND);
       if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') {
         if (attempt >= 15) return abort('发送按钮不可用，请检查后手动发送');
@@ -591,7 +639,7 @@
           '[data-mention-menu] [data-testid="menu-option-label"], #typeahead-menu [data-testid="menu-option-label"]'
         )).filter(el => visible(el) && /^\/?compact$/i.test(normalize(el.textContent)) &&
           (!el.closest(BOX) || el.closest(BOX) === box));
-        if (labels.length === 1 && unique(document, BOX) === box) {
+        if (labels.length === 1 && editor.contains(document.activeElement)) {
           labels[0].click();
           return later(60, () => waitPill(0, true));
         }
@@ -621,6 +669,7 @@
       return;
     }
     if (event.type === 'compositionstart' && editor) composing.add(editor);
+    if (!event.isComposing && event.type === 'keydown' && editor) composing.delete(editor);
     if (active && event.isTrusted && (event.type !== 'click' || target.closest(SEND + ', ' + STOP))) {
       cancelActive();
     }
@@ -634,15 +683,24 @@
     if (!enter && !(event.type === 'click' && target.closest(SEND))) return;
     const text = readText(editor);
     const manual = text.match(/^\/compact(?:\s+(.*))?$/i);
-    if (manual || editor.querySelector(PILL)) {
-      startMonitor(box, manual ? manual[1] || '' : text.replace(/^compact\b/i, '').trim());
+    if (manual) {
+      startMonitor(box, manual[1] || '');
+    } else if (editor.querySelector(PILL)) {
+      const snap = editor.cloneNode(true);
+      const p = snap.querySelector(PILL);
+      if (p) p.remove();
+      const rest = normalize(snap.textContent).replace(/^\/?compact\b/i, '').trim();
+      if (!snap.querySelector('[data-uri], [data-beautiful-mention], [contenteditable="false"]')) {
+        startMonitor(box, rest);
+      }
     }
   }
 
 
   function onRoute() {
-    if (disposed || location.pathname === route) return;
-    route = location.pathname;
+    const nextRoute = routeKey();
+    if (disposed || nextRoute === route) return;
+    route = nextRoute;
     cancelActive();
     stopMonitor();
     hideToast();

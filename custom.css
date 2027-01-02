@@ -24,7 +24,7 @@
   transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease, transform 80ms ease;
 }
 
-body:not(.dark):not(.theme-dark) .ag-compact-ctx-btn:hover {
+html:not([data-ag-theme-mode="dark"]) body:not(.dark):not(.theme-dark) .ag-compact-ctx-btn:hover {
   background-color: rgba(31, 30, 29, 0.08) !important;
   border-color: rgba(31, 30, 29, 0.38);
   opacity: 1 !important;

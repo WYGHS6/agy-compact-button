@@ -7,13 +7,13 @@
     },
     {
       "path": "custom.css",
-      "bytes": 7824,
-      "sha256": "b32d20bba98629816150df5bbf6c4f72e28c7b09ad123cc1cab46cfa00b970bd"
+      "bytes": 7862,
+      "sha256": "f41bc31320abde09074724e5fc26bdc5f2dd7b40fcd41f5a819e7b2effb3e9e9"
     },
     {
       "path": "custom.js",
-      "bytes": 30535,
-      "sha256": "fda53775c83fbfc7912a67cddb1f3e8630cc7a3a25019902dbcbf6b0e8e9092a"
+      "bytes": 32913,
+      "sha256": "9e589a13fbcb30b8f0029c3ea28eb4aaa1c609d877839a1404798b6ce3586255"
     },
     {
       "path": "LICENSE",
@@ -37,8 +37,8 @@
     },
     {
       "path": "server/compact_mcp.mjs",
-      "bytes": 8615,
-      "sha256": "f26a9d7f62a54bf6da95d9eeacb8488057a5af69ec9ecbdc56092f412605b8a2"
+      "bytes": 10775,
+      "sha256": "251ae5a1ed9d4a8fccb5621e92194c6116a970d40cf7990726b2660a5a5f7ab2"
     }
   ]
 }
